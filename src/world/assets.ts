@@ -360,18 +360,21 @@ export function frameLocalMatrix(f: { position: number[]; rotation: number[]; sc
   );
 }
 
-function buildGeometry(lod: Lod | undefined): THREE.BufferGeometry | null {
+/** Builds the geometry of one LOD; only face groups for which keep() is true get a draw group. */
+function buildGeometry(lod: Lod | undefined, keep: (fg: Lod["faceGroups"][number]) => boolean): THREE.BufferGeometry | null {
   if (!lod || lod.vertexCount === 0) return null;
+  const groups = lod.faceGroups.filter(keep);
+  if (!groups.length) return null;
   const ib = new THREE.InterleavedBuffer(lod.vertices, 8);
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.InterleavedBufferAttribute(ib, 3, 0));
   g.setAttribute("normal", new THREE.InterleavedBufferAttribute(ib, 3, 3));
   g.setAttribute("uv", new THREE.InterleavedBufferAttribute(ib, 2, 6));
   let total = 0;
-  for (const fg of lod.faceGroups) total += fg.indices.length;
+  for (const fg of groups) total += fg.indices.length;
   const index = new Uint16Array(total);
   let o = 0;
-  lod.faceGroups.forEach((fg, i) => {
+  groups.forEach((fg, i) => {
     index.set(fg.indices, o);
     g.addGroup(o, fg.indices.length, i);
     o += fg.indices.length;
@@ -385,7 +388,8 @@ function buildGeometry(lod: Lod | undefined): THREE.BufferGeometry | null {
 /** Frames that should never be rendered (collision helpers etc.). */
 function isHelperFrame(f: Frame4DS): boolean {
   const n = f.name.toLowerCase();
-  return n.startsWith("wcol") || n.includes("_wcol") || n.startsWith("$");
+  // wcol* / LLwcol* = invisible collision walls along roads, $* = helpers
+  return n.includes("wcol") || n.startsWith("$");
 }
 
 export function loadModel(path: string): Promise<ModelTemplate | null> {
@@ -407,7 +411,8 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
         return null;
       }
       const materials = await Promise.all(raw.materials.map(buildMaterial));
-      const fallback = new THREE.MeshLambertMaterial({ color: 0xff00ff });
+      // Faces without a material are invisible in the game (collision walls, helper quads) → not rendered.
+      const materialOf = (fg: { materialId: number }) => (fg.materialId > 0 ? materials[fg.materialId - 1] : undefined);
 
       // model-space matrices
       const world: THREE.Matrix4[] = [];
@@ -429,12 +434,12 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           const source = raw.frames[sourceIndex - 1];
           lods = [];
           for (const [i, lod] of (source?.lods ?? []).entries()) {
-            const geometry = perf.time("geometrie (three.js)", () => buildGeometry(lod));
+            const geometry = perf.time("geometrie (three.js)", () => buildGeometry(lod, (fg) => !!materialOf(fg)));
             if (!geometry) continue;
             const isLast = i === source.lods!.length - 1;
             lods.push({
               geometry,
-              materials: lod.faceGroups.map((fg) => (fg.materialId > 0 ? materials[fg.materialId - 1] : undefined) ?? fallback),
+              materials: lod.faceGroups.map(materialOf).filter((m): m is THREE.Material => !!m),
               maxDistSq: isLast || lod.distance <= 0 ? Infinity : lod.distance,
             });
           }

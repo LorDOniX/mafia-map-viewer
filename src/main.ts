@@ -27,7 +27,10 @@ const SKY = new THREE.Color(0x9fb4c8);
 let fogNearPct = 0.35;
 let fogFarPct = 1;
 const scene = new THREE.Scene();
-scene.background = SKY;
+// the sky box is drawn in its own pass first, so nothing of it (e.g. the sun sprite, which is
+// transparent and would otherwise be sorted after the buildings) can show through the city
+const skyScene = new THREE.Scene();
+skyScene.background = SKY;
 scene.fog = new THREE.Fog(SKY, 200, 1500);
 
 const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.3, 1500);
@@ -382,7 +385,8 @@ $<HTMLInputElement>("wire").addEventListener("change", (e) => {
 async function open(name: string) {
   stopWalking();
   if (current) {
-    scene.remove(current.root, current.layers.backdrop);
+    scene.remove(current.root);
+    skyScene.remove(current.layers.backdrop);
     current = null;
   }
   inspector.clear();
@@ -392,7 +396,8 @@ async function open(name: string) {
     const m = await loadMission(name, (msg) => (status.textContent = msg));
     perf.phase("loadMission hotovo");
     current = m;
-    scene.add(m.root, m.layers.backdrop);
+    scene.add(m.root);
+    skyScene.add(m.layers.backdrop);
     m.root.add(lightPool.group);
     lightPool.setLights(m.localLights);
     if (m.fog) {
@@ -404,7 +409,7 @@ async function open(name: string) {
       fogNearPct = 0.35;
       fogFarPct = 1;
     }
-    scene.background = SKY;
+    skyScene.background = SKY;
     applyFar();
     for (const id of layerIds) m.layers[id].visible = $<HTMLInputElement>(`lay-${id}`).checked;
     defaultLights.visible = m.lights.length === 0;
@@ -464,6 +469,14 @@ async function init() {
 init();
 
 // ---------- loop ----------
+function drawFrame() {
+  renderer.autoClear = true;
+  renderer.render(skyScene, camera);
+  renderer.autoClear = false;
+  renderer.clearDepth();
+  renderer.render(scene, camera);
+  renderer.autoClear = true;
+}
 const timer = new THREE.Timer();
 timer.connect(document);
 let frames = 0;
@@ -494,12 +507,12 @@ renderer.setAnimationLoop((t) => {
     // first frame after loading uploads textures/geometry to the GPU and compiles shaders
     measureFirstFrame = false;
     perf.phase("(do 1. snímku)");
-    renderer.render(scene, camera);
+    drawFrame();
     renderer.getContext().finish();
     perf.phase("1. snímek (GPU upload)");
     $("perfReport").textContent = perf.report();
     console.info(`načítání ${current?.name}\n${perf.report()}`);
-  } else renderer.render(scene, camera);
+  } else drawFrame();
   frames++;
   fpsTime += dt;
   if (fpsTime > 0.5) {
