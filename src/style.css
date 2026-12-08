@@ -1,0 +1,57 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font: 13px/1.4 system-ui, sans-serif; color: #eee; }
+#app, #app canvas { width: 100%; height: 100%; display: block; }
+#panel { position: absolute; top: 12px; left: 12px; width: 270px; padding: 12px 14px; background: rgba(20, 20, 24, 0.82);
+  border: 1px solid #333; border-radius: 8px; backdrop-filter: blur(4px); }
+#panel h1 { font-size: 15px; margin: 0 0 10px; letter-spacing: 0.04em; color: #e8c37a; }
+#panel label { display: block; margin: 6px 0; }
+#panel select, #panel input[type="range"] { width: 100%; margin-top: 3px; }
+#panel fieldset { border: 1px solid #333; border-radius: 6px; margin: 10px 0; padding: 6px 10px; }
+#panel legend { color: #aaa; padding: 0 4px; }
+#status { color: #e8c37a; min-height: 1.4em; }
+#stats { font: 11px/1.35 ui-monospace, monospace; color: #9ab; white-space: pre-wrap; margin: 6px 0; }
+.help { color: #888; font-size: 11px; margin: 6px 0 0; }
+
+#inspector { position: absolute; top: 12px; right: 12px; width: 330px; max-height: calc(100% - 40px); overflow: auto; padding: 12px 14px;
+  background: rgba(20, 20, 24, 0.88); border: 1px solid #444; border-radius: 8px; }
+#inspector h2 { margin: 0 0 8px; font-size: 14px; color: #e8c37a; }
+#inspector table { border-collapse: collapse; width: 100%; }
+#inspector th { text-align: left; color: #999; font-weight: normal; padding: 2px 8px 2px 0; vertical-align: top; white-space: nowrap; }
+#inspector td { padding: 2px 0; word-break: break-all; }
+#inspector small { color: #888; }
+#inspector .close { position: absolute; top: 6px; right: 8px; background: none; border: 0; color: #aaa; font-size: 18px; cursor: pointer; }
+#inspector .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+button { background: #2c2c34; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 4px 8px; cursor: pointer; font: inherit; }
+button:hover { background: #3a3a46; }
+#crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; font: 20px monospace; pointer-events: none; text-shadow: 0 0 3px #000; }
+
+#minimap { position: absolute; right: 12px; bottom: 12px; border: 1px solid #555; border-radius: 6px; overflow: hidden; cursor: crosshair;
+  background: #1d2a33; box-shadow: 0 2px 10px rgba(0,0,0,.5); line-height: 0; }
+#minimap canvas { display: block; }
+#minimap canvas + canvas { position: absolute; left: 0; top: 0; }
+#minimap.big { right: 50%; bottom: 50%; transform: translate(50%, 50%); z-index: 10; }
+
+#panel { max-height: calc(100% - 50px); overflow-y: auto; }
+#panel input[type="search"], #panel select#cat { width: 100%; box-sizing: border-box; margin: 3px 0; background: #222; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 5px; }
+#results, .list { list-style: none; margin: 4px 0 0; padding: 0; max-height: 220px; overflow-y: auto; font-size: 12px; }
+#results li, .list li { padding: 2px 4px; cursor: pointer; border-radius: 3px; display: flex; justify-content: space-between; gap: 6px; }
+#results li:hover, .list li:hover { background: #333; }
+#results li span, .list li span { color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#resultCount { color: #9ab; font-size: 11px; }
+#debugStatus { color: #9ab; font-size: 11px; white-space: pre-line; }
+#ambientStatus { color: #9ab; font-size: 11px; margin-top: 4px; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; }
+a.btn { background: #2c2c34; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 4px 8px; text-decoration: none; }
+a.btn:hover { background: #3a3a46; }
+#panel h1 a { float: right; font-size: 11px; color: #9ab; text-decoration: none; letter-spacing: 0; font-weight: normal; }
+#panel { max-height: calc(100% - 24px); overflow-y: auto; box-sizing: border-box; }
+#panel #cmpMission { flex: 1; min-width: 0; width: auto; margin-top: 0; }
+#cmpSummary { font-size: 11px; color: #9ab; margin: 4px 0; }
+#cmpSummary i, .list li i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+.list li b { font-weight: normal; white-space: nowrap; }
+#panel fieldset { min-width: 0; }
+.list li span { min-width: 0; }
+#perfReport { font: 10px/1.35 ui-monospace, monospace; color: #9ab; white-space: pre; overflow-x: auto; margin: 4px 0; }
+button.wide { width: 100%; margin: 4px 0 6px; }
+button.on { background: #5a4a1e; border-color: #e8c37a; color: #ffd98a; }
+#walkHint { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(20,20,24,0.8); border: 1px solid #444;
+  border-radius: 6px; padding: 5px 12px; font-size: 12px; color: #ddd; pointer-events: none; }

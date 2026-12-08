@@ -1,0 +1,4 @@
+# normalise line endings (LF in the repo, Git converts on Windows checkout if configured)
+* text=auto eol=lf
+*.png binary
+*.jpg binary

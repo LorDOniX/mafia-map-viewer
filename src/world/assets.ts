@@ -1,0 +1,468 @@
+import * as THREE from "three";
+import { decodeBMP } from "../formats/bmp.ts";
+import { parseBtx } from "../formats/btx.ts";
+import { perf } from "./perf.ts";
+import { parse4DS, MtlFlag, FrameType, VisualType, type Model4DS, type Material4DS, type Frame4DS, type Lod } from "../formats/fourds.ts";
+
+// ---------------- File loading ----------------
+// The browser opens only ~6 connections per host, so thousands of small requests queue up.
+// Requests made within a few milliseconds are therefore bundled into one POST /game-api/bundle
+// (the dev server returns all files concatenated).
+const BUNDLE_MAX = 300;
+const BUNDLE_PARALLEL = 4;
+let pending: { path: string; resolve: (b: ArrayBuffer | null) => void }[] = [];
+let flushTimer = 0;
+let activeBundles = 0;
+const waiting: (() => void)[] = [];
+
+function normalizePath(path: string) {
+  return path.toLowerCase().replace(/\\/g, "/");
+}
+
+async function sendBundle(list: typeof pending) {
+  if (activeBundles >= BUNDLE_PARALLEL) await new Promise<void>((r) => waiting.push(r));
+  activeBundles++;
+  const t = performance.now();
+  try {
+    const res = await fetch("/game-api/bundle", { method: "POST", body: JSON.stringify(list.map((e) => e.path)) });
+    if (!res.ok) throw new Error(`bundle HTTP ${res.status}`);
+    const buf = await res.arrayBuffer();
+    perf.add("fetch (dávky)", performance.now() - t, buf.byteLength);
+    const dv = new DataView(buf);
+    const n = dv.getUint32(0, true);
+    let off = 4 + 4 * n;
+    for (let i = 0; i < n; i++) {
+      const size = dv.getUint32(4 + 4 * i, true);
+      if (size === 0xffffffff) list[i].resolve(null);
+      else {
+        list[i].resolve(buf.slice(off, off + size));
+        off += size;
+      }
+    }
+  } catch (e) {
+    console.warn("bundle failed, falling back to single requests", e);
+    for (const e2 of list) e2.resolve(await fetchSingle(e2.path));
+  } finally {
+    activeBundles--;
+    waiting.shift()?.();
+  }
+}
+
+function flush() {
+  flushTimer = 0;
+  while (pending.length) void sendBundle(pending.splice(0, BUNDLE_MAX));
+}
+
+async function fetchSingle(path: string): Promise<ArrayBuffer | null> {
+  // names like "%okn128.bmp" or "#rad085.4ds" must be escaped
+  const url = normalizePath(path).split("/").map(encodeURIComponent).join("/");
+  const t = performance.now();
+  const res = await fetch(`/game/${url}`);
+  if (!res.ok) return null;
+  const buf = await res.arrayBuffer();
+  perf.add("fetch (jednotlivě)", performance.now() - t, buf.byteLength);
+  return buf;
+}
+
+export function fetchGameFile(path: string): Promise<ArrayBuffer | null> {
+  return new Promise((resolve) => {
+    pending.push({ path: normalizePath(path), resolve });
+    if (pending.length >= BUNDLE_MAX) flush();
+    else if (!flushTimer) flushTimer = window.setTimeout(flush, 4);
+  });
+}
+
+export interface LoadStats {
+  missingTextures: Set<string>;
+  missingModels: Set<string>;
+  failedModels: Map<string, string>;
+}
+
+export const stats: LoadStats = {
+  missingTextures: new Set(),
+  missingModels: new Set(),
+  failedModels: new Map(),
+};
+
+// ---------------- Textures ----------------
+
+const textureCache = new Map<string, Promise<THREE.Texture | null>>();
+
+// Baked textures (npm run data): BC1-compressed with ready mipmaps. Used when the GPU supports
+// S3TC incl. sRGB (every desktop GPU); otherwise, or when not baked, the BMP is decoded here.
+let useBaked = false;
+export function setTextureSupport(renderer: THREE.WebGLRenderer, enabled = true) {
+  const ext = renderer.extensions;
+  useBaked = enabled && ext.has("WEBGL_compressed_texture_s3tc") && ext.has("WEBGL_compressed_texture_s3tc_srgb");
+  return useBaked;
+}
+export const bakedTexturesActive = () => useBaked;
+
+function finishTexture(tex: THREE.Texture, name: string) {
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.name = name;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function textureFromBuffer(buf: ArrayBuffer, name: string, colorKey: boolean): THREE.Texture {
+  const btx = parseBtx(buf);
+  if (btx) {
+    perf.add("textury upečené", 0, buf.byteLength);
+    const tex = new THREE.CompressedTexture(
+      btx.mips.map((m) => ({ data: m.data, width: m.width, height: m.height })) as unknown as ImageData[],
+      btx.width,
+      btx.height,
+      btx.alpha ? THREE.RGBA_S3TC_DXT1_Format : THREE.RGB_S3TC_DXT1_Format,
+    );
+    tex.generateMipmaps = false;
+    return finishTexture(tex, name);
+  }
+  const img = perf.time("BMP dekódování", () => decodeBMP(buf, colorKey));
+  const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
+  tex.generateMipmaps = true;
+  return finishTexture(tex, name);
+}
+
+/** decoded BMP as a DataTexture, never the baked version (previews, glTF export) */
+export async function loadRawTexture(name: string, colorKey: boolean): Promise<THREE.DataTexture | null> {
+  const buf = await fetchGameFile(`maps/${name}`);
+  if (!buf) return null;
+  try {
+    const img = decodeBMP(buf, colorKey);
+    const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
+    tex.generateMipmaps = true;
+    return finishTexture(tex, name) as THREE.DataTexture;
+  } catch {
+    return null;
+  }
+}
+
+export function loadTexture(name: string, colorKey: boolean): Promise<THREE.Texture | null> {
+  const key = `${name}|${colorKey ? 1 : 0}`;
+  let p = textureCache.get(key);
+  if (!p) {
+    p = (async () => {
+      if (!/\.bmp$/i.test(name)) {
+        stats.missingTextures.add(name); // TGA etc. not supported yet
+        return null;
+      }
+      // "tex/<0|1>/name": the dev server answers with the baked .btx if there is one, else the BMP
+      const buf = await fetchGameFile(useBaked ? `tex/${colorKey ? 1 : 0}/${name}` : `maps/${name}`);
+      if (!buf) {
+        stats.missingTextures.add(name);
+        return null;
+      }
+      try {
+        return textureFromBuffer(buf, name, colorKey);
+      } catch (e) {
+        console.warn(`texture ${name}:`, e);
+        stats.missingTextures.add(name);
+        return null;
+      }
+    })();
+    textureCache.set(key, p);
+  }
+  return p;
+}
+
+// ---------------- Materials ----------------
+
+const EnvBlend = { Normal: 0x100, Multiply: 0x200, Additive: 0x400 } as const;
+
+// identical material definitions (same textures, flags, colours) share one three.js material,
+// which lets the merger put them into the same draw call
+const materialCache = new Map<string, Promise<THREE.Material>>();
+function buildMaterial(m: Material4DS): Promise<THREE.Material> {
+  const key = JSON.stringify(m);
+  let p = materialCache.get(key);
+  if (!p) materialCache.set(key, (p = createMaterial(m)));
+  return p;
+}
+
+async function createMaterial(m: Material4DS): Promise<THREE.Material> {
+  const f = m.flags;
+  const colorKey = (f & MtlFlag.ColorKey) !== 0;
+  const additive = (f & MtlFlag.Additive) !== 0;
+  const [map, alphaMap, envSrc] = await Promise.all([
+    m.diffuseTexture ? loadTexture(m.diffuseTexture, colorKey) : Promise.resolve(null),
+    m.opacityTexture ? loadTexture(m.opacityTexture, false) : Promise.resolve(null),
+    m.envTexture && f & MtlFlag.EnvTex ? loadTexture(m.envTexture, false) : Promise.resolve(null),
+  ]);
+  if (alphaMap) alphaMap.colorSpace = THREE.NoColorSpace;
+  let envMap: THREE.Texture | null = null;
+  if (envSrc) {
+    // environment textures are reflection maps → use them as equirectangular reflections
+    envMap = envSrc.clone();
+    envMap.mapping = THREE.EquirectangularReflectionMapping;
+    envMap.needsUpdate = true;
+  }
+
+  const useDiffuseColor = !map || (f & MtlFlag.Colored) !== 0;
+  const mat = new THREE.MeshLambertMaterial({
+    map,
+    alphaMap,
+    color: useDiffuseColor ? new THREE.Color().setRGB(...m.diffuse, THREE.SRGBColorSpace) : 0xffffff,
+    emissive: new THREE.Color().setRGB(...m.emissive, THREE.SRGBColorSpace),
+    side: f & MtlFlag.DoubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    opacity: m.opacity,
+  });
+  // D3D fixed function: texture × (ambient + diffuse + emissive). three adds emissive after the
+  // texture multiply, so modulate it with the same texture to match (otherwise glows become squares).
+  if (map) mat.emissiveMap = map;
+  if (colorKey) mat.alphaTest = 0.5;
+  if (envMap) {
+    mat.envMap = envMap;
+    mat.reflectivity = THREE.MathUtils.clamp(m.envLevel ?? 0.5, 0, 1);
+    mat.combine = f & EnvBlend.Multiply ? THREE.MultiplyOperation : f & EnvBlend.Additive ? THREE.AddOperation : THREE.MixOperation;
+  }
+  if (alphaMap || m.opacity < 0.999 || additive) {
+    mat.transparent = true;
+    mat.depthWrite = false;
+  }
+  if (additive) mat.blending = THREE.AdditiveBlending;
+  mat.name = m.diffuseTexture ?? "color";
+  mat.userData.flags = f;
+  mat.userData.source = m;
+  if (map && m.animFrames && m.animFrames > 1 && m.diffuseTexture) registerAnimation(mat, m, colorKey);
+  return mat;
+}
+
+// ---------------- Animated textures (water, signs…) ----------------
+// "00test00.bmp" with 20 frames → 00test00.bmp … 00test19.bmp, switched every animDelay ms.
+
+interface AnimatedMaterial {
+  material: THREE.MeshLambertMaterial;
+  frames: (THREE.Texture | null)[];
+  delay: number;
+}
+const animated: AnimatedMaterial[] = [];
+
+function registerAnimation(material: THREE.MeshLambertMaterial, m: Material4DS, colorKey: boolean) {
+  const match = /^(.*?)(\d+)(\.bmp)$/i.exec(m.diffuseTexture!);
+  if (!match) return;
+  const [, prefix, digits, ext] = match;
+  const start = parseInt(digits, 10);
+  const entry: AnimatedMaterial = { material, frames: [material.map], delay: Math.max(m.animDelay ?? 100, 16) };
+  animated.push(entry);
+  for (let i = 1; i < m.animFrames!; i++) {
+    const name = `${prefix}${String(start + i).padStart(digits.length, "0")}${ext}`;
+    loadTexture(name, colorKey).then((t) => (entry.frames[i] = t));
+  }
+}
+
+export function updateAnimatedTextures(timeMs: number) {
+  for (const a of animated) {
+    const tex = a.frames[Math.floor(timeMs / a.delay) % a.frames.length];
+    if (tex && a.material.map !== tex) {
+      a.material.map = tex;
+      a.material.emissiveMap = tex;
+    }
+  }
+}
+
+// ---------------- Billboards ----------------
+// Vertex shader rotates the quad (authored in the local XY plane) towards the camera:
+// axis 0/1 = cylindrical around that local axis (trees use Y), 2 = spherical (lamp glows).
+
+const billboardCache = new Map<THREE.Material, Map<number, THREE.Material>>();
+
+function billboardMaterial(base: THREE.Material, axis: number): THREE.Material {
+  let byAxis = billboardCache.get(base);
+  if (!byAxis) billboardCache.set(base, (byAxis = new Map()));
+  let m = byAxis.get(axis);
+  if (m) return m;
+  m = base.clone();
+  m.side = THREE.DoubleSide;
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <project_vertex>",
+      /* glsl */ `
+      #ifdef USE_INSTANCING
+        mat4 bbM = modelMatrix * instanceMatrix;
+      #else
+        mat4 bbM = modelMatrix;
+      #endif
+      vec3 bbO = (bbM * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      vec3 bbToCam = cameraPosition - bbO;
+      float bbSx = length(bbM[0].xyz);
+      float bbSy = length(bbM[1].xyz);
+      vec3 bbWorld;
+      #if ${axis === 2 ? 1 : 0}
+        vec3 bbF = normalize(bbToCam);
+        vec3 bbR = normalize(cross(vec3(0.0, 1.0, 0.0), bbF));
+        vec3 bbU = cross(bbF, bbR);
+        bbWorld = bbO + bbR * transformed.x * bbSx + bbU * transformed.y * bbSy;
+      #else
+        vec3 bbU = normalize(bbM[${axis === 0 ? 0 : 1}].xyz);
+        vec3 bbF = normalize(bbToCam - bbU * dot(bbToCam, bbU));
+        vec3 bbR = normalize(cross(bbU, bbF));
+        bbWorld = bbO + bbR * transformed.${axis === 0 ? "y" : "x"} * ${axis === 0 ? "bbSy" : "bbSx"} + bbU * transformed.${axis === 0 ? "x" : "y"} * ${axis === 0 ? "bbSx" : "bbSy"};
+      #endif
+      vec4 mvPosition = viewMatrix * vec4(bbWorld, 1.0);
+      gl_Position = projectionMatrix * mvPosition;
+      `,
+    );
+  };
+  m.customProgramCacheKey = () => `billboard${axis}`;
+  byAxis.set(axis, m);
+  return m;
+}
+
+// ---------------- Models ----------------
+
+/** One renderable part of a model: geometry + materials + transform relative to the model root. */
+export interface PartLod {
+  geometry: THREE.BufferGeometry;
+  materials: THREE.Material[];
+  /** squared camera distance up to which this LOD is used (Infinity for the last one) */
+  maxDistSq: number;
+}
+
+export interface ModelPart {
+  name: string;
+  lods: PartLod[];
+  matrix: THREE.Matrix4;
+  /** 0/1/2 = billboard rotating around that local axis (2 = fully camera-facing), undefined = normal mesh */
+  billboardAxis?: number;
+  frame: Frame4DS;
+}
+
+/** Lens-flare / glow sprite of a model (lamps, car lights). */
+export interface ModelGlow {
+  matrix: THREE.Matrix4; // model space
+  texture: THREE.Texture;
+  size: number;
+}
+
+export interface ModelTemplate {
+  name: string;
+  parts: ModelPart[];
+  glows: ModelGlow[];
+  /** model-space matrix of every named frame (for parenting scene2 objects to scene.4ds frames) */
+  frameMatrices: Map<string, THREE.Matrix4>;
+  raw: Model4DS;
+}
+
+const modelCache = new Map<string, Promise<ModelTemplate | null>>();
+
+export function frameLocalMatrix(f: { position: number[]; rotation: number[]; scale: number[] }): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(f.position[0], f.position[1], f.position[2]),
+    // LS3D stores the inverse rotation compared to three.js → conjugate
+    // (verified on scene.4ds frames tilted 90° around X, e.g. the bridges in FREERIDE)
+    new THREE.Quaternion(-f.rotation[0], -f.rotation[1], -f.rotation[2], f.rotation[3]),
+    new THREE.Vector3(f.scale[0], f.scale[1], f.scale[2]),
+  );
+}
+
+function buildGeometry(lod: Lod | undefined): THREE.BufferGeometry | null {
+  if (!lod || lod.vertexCount === 0) return null;
+  const ib = new THREE.InterleavedBuffer(lod.vertices, 8);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.InterleavedBufferAttribute(ib, 3, 0));
+  g.setAttribute("normal", new THREE.InterleavedBufferAttribute(ib, 3, 3));
+  g.setAttribute("uv", new THREE.InterleavedBufferAttribute(ib, 2, 6));
+  let total = 0;
+  for (const fg of lod.faceGroups) total += fg.indices.length;
+  const index = new Uint16Array(total);
+  let o = 0;
+  lod.faceGroups.forEach((fg, i) => {
+    index.set(fg.indices, o);
+    g.addGroup(o, fg.indices.length, i);
+    o += fg.indices.length;
+  });
+  g.setIndex(new THREE.BufferAttribute(index, 1));
+  g.computeBoundingSphere();
+  g.computeBoundingBox();
+  return g;
+}
+
+/** Frames that should never be rendered (collision helpers etc.). */
+function isHelperFrame(f: Frame4DS): boolean {
+  const n = f.name.toLowerCase();
+  return n.startsWith("wcol") || n.includes("_wcol") || n.startsWith("$");
+}
+
+export function loadModel(path: string): Promise<ModelTemplate | null> {
+  const key = path.toLowerCase();
+  let p = modelCache.get(key);
+  if (!p) {
+    p = (async () => {
+      const buf = await fetchGameFile(key);
+      if (!buf) {
+        stats.missingModels.add(key);
+        return null;
+      }
+      let raw: Model4DS;
+      try {
+        raw = perf.time("4DS parsování", () => parse4DS(buf));
+      } catch (e) {
+        stats.failedModels.set(key, String(e));
+        console.warn(`model ${key}:`, e);
+        return null;
+      }
+      const materials = await Promise.all(raw.materials.map(buildMaterial));
+      const fallback = new THREE.MeshLambertMaterial({ color: 0xff00ff });
+
+      // model-space matrices
+      const world: THREE.Matrix4[] = [];
+      const frameMatrices = new Map<string, THREE.Matrix4>();
+      for (const f of raw.frames) {
+        const local = frameLocalMatrix(f);
+        const m = f.parentId > 0 && world[f.parentId - 1] ? world[f.parentId - 1].clone().multiply(local) : local;
+        world.push(m);
+        frameMatrices.set(f.name, m);
+      }
+
+      const lodsByFrame = new Map<number, PartLod[]>();
+      const parts: ModelPart[] = [];
+      for (const f of raw.frames) {
+        if (f.type !== FrameType.Visual || !f.lods || isHelperFrame(f)) continue;
+        const sourceIndex = f.instanceId || f.index;
+        let lods = lodsByFrame.get(sourceIndex);
+        if (!lods) {
+          const source = raw.frames[sourceIndex - 1];
+          lods = [];
+          for (const [i, lod] of (source?.lods ?? []).entries()) {
+            const geometry = perf.time("geometrie (three.js)", () => buildGeometry(lod));
+            if (!geometry) continue;
+            const isLast = i === source.lods!.length - 1;
+            lods.push({
+              geometry,
+              materials: lod.faceGroups.map((fg) => (fg.materialId > 0 ? materials[fg.materialId - 1] : undefined) ?? fallback),
+              maxDistSq: isLast || lod.distance <= 0 ? Infinity : lod.distance,
+            });
+          }
+          lodsByFrame.set(sourceIndex, lods);
+        }
+        if (!lods.length) continue;
+        let billboardAxis: number | undefined;
+        if (f.visualType === VisualType.Billboard) {
+          billboardAxis = f.billboardAxis ?? 1;
+          lods = lods.map((l) => ({ ...l, materials: l.materials.map((m) => billboardMaterial(m, billboardAxis!)) }));
+        }
+        parts.push({ name: f.name, lods, matrix: world[f.index - 1], billboardAxis, frame: f });
+      }
+      // glow sprites: textures of the referenced materials, additive
+      const glows: ModelGlow[] = [];
+      for (const f of raw.frames) {
+        if (!f.glows?.length) continue;
+        for (const g of f.glows) {
+          const src = raw.materials[g.materialId - 1];
+          if (!src?.diffuseTexture) continue;
+          const tex = await loadTexture(src.diffuseTexture, false);
+          if (tex) glows.push({ matrix: world[f.index - 1], texture: tex, size: 3 * Math.max(0.3, g.position || 1) });
+          break; // first glow of a lens is the main halo
+        }
+      }
+      return { name: key, parts, glows, frameMatrices, raw };
+    })();
+    modelCache.set(key, p);
+  }
+  return p;
+}

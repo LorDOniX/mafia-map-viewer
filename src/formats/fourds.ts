@@ -1,0 +1,313 @@
+// Parser for Mafia 1 .4ds models (format version 29).
+// Structure reference: hdmaster/RoadTrain 010 templates (mafia-formats), pudingus Max4dsTools.
+import { BinaryReader } from "./binary.ts";
+
+export const MtlFlag = {
+  DiffuseTex: 1 << 18,
+  EnvTex: 1 << 19,
+  ImageAlpha: 1 << 24,
+  OpacityTexAnim: 1 << 25,
+  DiffuseTexAnim: 1 << 26,
+  Colored: 1 << 27,
+  DoubleSided: 1 << 28,
+  ColorKey: 1 << 29,
+  OpacityTex: 1 << 30,
+  Additive: 0x80000000,
+} as const;
+
+export const FrameType = {
+  Visual: 1,
+  Light: 2,
+  Camera: 3,
+  Sound: 4,
+  Sector: 5,
+  Dummy: 6,
+  Target: 7,
+  User: 8,
+  Model: 9,
+  Joint: 10,
+  Volume: 11,
+  Occluder: 12,
+} as const;
+
+export const VisualType = {
+  Object: 0,
+  LitObject: 1,
+  SingleMesh: 2,
+  SingleMorph: 3,
+  Billboard: 4,
+  Morph: 5,
+  Lens: 6,
+  Projector: 7,
+  Mirror: 8,
+  Emitor: 9,
+} as const;
+
+export interface Material4DS {
+  flags: number;
+  ambient: [number, number, number];
+  diffuse: [number, number, number];
+  emissive: [number, number, number];
+  opacity: number;
+  envLevel?: number;
+  envTexture?: string;
+  diffuseTexture?: string;
+  opacityTexture?: string;
+  animFrames?: number;
+  animDelay?: number;
+}
+
+export interface FaceGroup {
+  indices: Uint16Array; // triangle list
+  materialId: number; // 1-based, 0 = none
+}
+
+export interface Lod {
+  distance: number;
+  /** interleaved per-vertex: px py pz nx ny nz u v */
+  vertices: Float32Array;
+  vertexCount: number;
+  faceGroups: FaceGroup[];
+}
+
+export interface Frame4DS {
+  index: number; // 1-based (parentId refers to this)
+  type: number;
+  visualType: number;
+  visualFlags: number;
+  parentId: number;
+  position: [number, number, number];
+  scale: [number, number, number];
+  rotation: [number, number, number, number]; // x y z w
+  cullingFlags: number;
+  name: string;
+  params: string;
+  /** For visual frames with geometry. If instanceId > 0, geometry is shared from that frame. */
+  instanceId?: number;
+  lods?: Lod[];
+  billboardAxis?: number;
+  /** lens flare / glow sprites (visual type Lens) */
+  glows?: { position: number; materialId: number }[];
+  dummyBox?: [number, number, number, number, number, number];
+  /** sector / occluder hull (local space) */
+  hull?: { vertices: Float32Array; indices: Uint16Array };
+}
+
+export interface Model4DS {
+  version: number;
+  materials: Material4DS[];
+  frames: Frame4DS[];
+  hasAnimation: boolean;
+}
+
+function readMaterial(r: BinaryReader): Material4DS {
+  const flags = r.u32() >>> 0;
+  const m: Material4DS = {
+    flags,
+    ambient: r.vec3(),
+    diffuse: r.vec3(),
+    emissive: r.vec3(),
+    opacity: r.f32(),
+  };
+  let hasTex = false;
+  if (flags & MtlFlag.EnvTex) {
+    m.envLevel = r.f32();
+    m.envTexture = r.str8().toLowerCase();
+  }
+  if (flags & MtlFlag.DiffuseTex) {
+    hasTex = true;
+    m.diffuseTexture = r.str8().toLowerCase();
+  }
+  if (flags & MtlFlag.OpacityTex && !(flags & MtlFlag.ImageAlpha)) {
+    hasTex = true;
+    m.opacityTexture = r.str8().toLowerCase();
+  }
+  if (!hasTex) r.skip(1);
+  if (flags & MtlFlag.OpacityTexAnim || flags & MtlFlag.DiffuseTexAnim) {
+    m.animFrames = r.u32();
+    r.skip(2);
+    m.animDelay = r.u32();
+    r.skip(8);
+  }
+  return m;
+}
+
+function readObject(r: BinaryReader, f: Frame4DS): void {
+  f.instanceId = r.u16();
+  f.lods = [];
+  if (f.instanceId !== 0) return;
+  const numLods = r.u8();
+  for (let l = 0; l < numLods; l++) {
+    const distance = r.f32();
+    const vertexCount = r.u16();
+    const vertices = r.f32array(vertexCount * 8);
+    const numGroups = r.u8();
+    const faceGroups: FaceGroup[] = [];
+    for (let g = 0; g < numGroups; g++) {
+      const numFaces = r.u16();
+      const indices = r.u16array(numFaces * 3);
+      const materialId = r.u16();
+      faceGroups.push({ indices, materialId });
+    }
+    f.lods.push({ distance, vertices, vertexCount, faceGroups });
+  }
+}
+
+function skipSingleMesh(r: BinaryReader, numLods: number): void {
+  for (let l = 0; l < numLods; l++) {
+    const numBones = r.u8();
+    r.skip(4 + 24);
+    for (let b = 0; b < numBones; b++) {
+      r.skip(64 + 4);
+      const weighted = r.u32();
+      r.skip(4 + 24 + weighted * 4);
+    }
+  }
+}
+
+function skipMorph(r: BinaryReader): void {
+  const numTargets = r.u8();
+  if (numTargets === 0) return;
+  const numChannels = r.u8();
+  const numLods = r.u8();
+  for (let l = 0; l < numLods; l++) {
+    for (let c = 0; c < numChannels; c++) {
+      const nv = r.u16();
+      if (nv > 0) {
+        r.skip(nv * numTargets * 24);
+        const hasIndices = r.u8();
+        if (hasIndices) r.skip(nv * 2);
+      }
+    }
+  }
+  r.skip(24 + 12 + 4);
+}
+
+function readFrame(r: BinaryReader, index: number): Frame4DS {
+  const type = r.u8();
+  let visualType = -1;
+  let visualFlags = 0;
+  if (type === FrameType.Visual) {
+    visualType = r.u8();
+    visualFlags = r.u16();
+  }
+  const f: Frame4DS = {
+    index,
+    type,
+    visualType,
+    visualFlags,
+    parentId: r.u16(),
+    position: r.vec3(),
+    scale: r.vec3(),
+    rotation: r.quatWXYZ(),
+    cullingFlags: r.u8(),
+    name: r.str8(),
+    params: r.str8(),
+  };
+
+  switch (type) {
+    case FrameType.Visual:
+      switch (visualType) {
+        case VisualType.Object:
+        case VisualType.LitObject:
+          readObject(r, f);
+          break;
+        case VisualType.SingleMesh:
+          readObject(r, f);
+          skipSingleMesh(r, f.lods!.length);
+          break;
+        case VisualType.SingleMorph:
+          readObject(r, f);
+          skipSingleMesh(r, f.lods!.length);
+          skipMorph(r);
+          break;
+        case VisualType.Billboard:
+          readObject(r, f);
+          f.billboardAxis = r.u32();
+          r.skip(1);
+          break;
+        case VisualType.Morph:
+          readObject(r, f);
+          skipMorph(r);
+          break;
+        case VisualType.Lens: {
+          const n = r.u8();
+          f.glows = [];
+          for (let i = 0; i < n; i++) f.glows.push({ position: r.f32(), materialId: r.u16() });
+          break;
+        }
+        case VisualType.Projector:
+          r.skip(4);
+          break;
+        case VisualType.Mirror: {
+          r.skip(24 + 16 + 64 + 12 + 4);
+          const nv = r.u32();
+          const nf = r.u32();
+          r.skip(nv * 12 + nf * 6);
+          break;
+        }
+        case VisualType.Emitor:
+          r.skip(5);
+          break;
+        default:
+          throw new Error(`4DS: unknown visual type ${visualType} in frame "${f.name}"`);
+      }
+      break;
+    case FrameType.Light:
+      r.skip(84);
+      break;
+    case FrameType.Sector: {
+      r.skip(8);
+      const nv = r.u32();
+      const nf = r.u32();
+      f.hull = { vertices: r.f32array(nv * 3), indices: r.u16array(nf * 3) };
+      r.skip(24);
+      const np = r.u8();
+      for (let p = 0; p < np; p++) {
+        const pv = r.u8();
+        r.skip(16 + 4 + 8 + pv * 12);
+      }
+      break;
+    }
+    case FrameType.Dummy: {
+      const b = r.f32array(6);
+      f.dummyBox = [b[0], b[1], b[2], b[3], b[4], b[5]];
+      break;
+    }
+    case FrameType.Target: {
+      r.skip(2);
+      const n = r.u8();
+      r.skip(n * 2);
+      break;
+    }
+    case FrameType.Joint:
+      r.skip(64 + 4);
+      break;
+    case FrameType.Occluder: {
+      const nv = r.u32();
+      const nf = r.u32();
+      f.hull = { vertices: r.f32array(nv * 3), indices: r.u16array(nf * 3) };
+      break;
+    }
+    default:
+      throw new Error(`4DS: unknown frame type ${type} in frame "${f.name}"`);
+  }
+  return f;
+}
+
+export function parse4DS(buffer: ArrayBuffer): Model4DS {
+  const r = new BinaryReader(buffer);
+  const magic = r.str(4);
+  if (magic !== "4DS") throw new Error("Not a 4DS file");
+  const version = r.u16();
+  if (version !== 29 && version !== 27) throw new Error(`Unsupported 4DS version ${version}`);
+  r.skip(8); // FILETIME
+  const materials: Material4DS[] = [];
+  const nm = r.u16();
+  for (let i = 0; i < nm; i++) materials.push(readMaterial(r));
+  const frames: Frame4DS[] = [];
+  const nf = r.u16();
+  for (let i = 0; i < nf; i++) frames.push(readFrame(r, i + 1));
+  const hasAnimation = !r.eof && r.u8() !== 0;
+  return { version, materials, frames, hasAnimation };
+}

@@ -1,0 +1,47 @@
+# dependencies / build output
+node_modules/
+dist/
+*.tsbuildinfo
+*.log
+*.part
+
+# editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# local settings
+.env
+.env.*
+
+# ---------------------------------------------------------------------------
+# Game data is copyrighted – NEVER commit it. The viewer reads it from the
+# game folder next to this project (../viewer-data, ../extracted).
+# These rules also catch files copied here by mistake.
+# ---------------------------------------------------------------------------
+extracted/
+baked/
+viewer-data/
+*.dta
+*.4ds
+*.5ds
+*.6ds
+*.bmp
+*.tga
+*.btx
+*.klz
+*.bin
+*.i3d
+*.dx1
+*.565
+*.wav
+*.ogg
+# glTF exports from the model viewer contain game models and textures
+*.glb
+*.gltf
+# screenshots usually show game content
+*.png
+*.jpg

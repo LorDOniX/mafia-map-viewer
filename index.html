@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lost Heaven – prohlížečka map Mafia 1</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · F = zpět k létání</div>
+    <aside id="panel">
+      <h1>Lost Heaven viewer <a href="models.html" target="_blank" title="prohlížečka jednotlivých modelů">modely ↗</a></h1>
+      <label>Mise
+        <select id="mission"></select>
+      </label>
+      <button id="walkBtn" class="wide" title="Spadneš z místa kamery na zem a chodíš (F)">Chodit po mapě (F)</button>
+      <label>Dohled <span id="farValue"></span>
+        <input id="far" type="range" min="100" max="5000" step="50" value="1500" />
+      </label>
+      <label>Detail (LOD) <span id="lodValue"></span>
+        <input id="lod" type="range" min="0.25" max="4" step="0.25" value="1" />
+      </label>
+      <fieldset>
+        <legend>Vrstvy</legend>
+        <label><input type="checkbox" id="lay-scene4ds" checked /> scene.4ds (terén, město)</label>
+        <label><input type="checkbox" id="lay-objects" checked /> scene2.bin (objekty)</label>
+        <label><input type="checkbox" id="lay-cache" checked /> cache.bin (statické budovy)</label>
+        <label><input type="checkbox" id="fog" checked /> mlha</label>
+        <label><input type="checkbox" id="lay-glows" checked /> záře lamp (glow)</label>
+        <label><input type="checkbox" id="lamps" checked /> světla lamp (nejbližších 16)</label>
+        <label><input type="checkbox" id="wire" /> drátový model</label>
+      </fieldset>
+      <fieldset>
+        <legend>Skrytá data</legend>
+        <div id="debugLayers"></div>
+        <div id="debugStatus"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Život ve městě</legend>
+        <div class="row">
+          <button id="ambientSpawn" title="Rozmístí chodce a auta z nastavení mise na cesty z check.bin kolem kamery">Rozmístit kolem kamery</button>
+          <button id="ambientClear">Odebrat</button>
+        </div>
+        <div id="ambientStatus" class="hint"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Porovnání misí</legend>
+        <div class="row">
+          <select id="cmpMission"></select>
+          <button id="cmpRun">Porovnat</button>
+        </div>
+        <label><input type="checkbox" id="cmpOnly" /> zobrazit jen rozdíly</label>
+        <div id="cmpSummary"></div>
+        <ul id="cmpList" class="list"></ul>
+      </fieldset>
+      <fieldset>
+        <legend>Hledání</legend>
+        <input id="q" type="search" placeholder="název objektu nebo modelu…" />
+        <select id="cat"></select>
+        <label><input type="checkbox" id="isolate" /> zobrazit jen nalezené</label>
+        <div id="resultCount"></div>
+        <ul id="results"></ul>
+      </fieldset>
+      <label title="Klikni do scény a rozhlížej se pohybem myši, Esc ukončí"><input type="checkbox" id="mouselock" /> zamknout myš (rozhlížení pohybem, Esc = uvolnit)</label>
+      <div id="status"></div>
+      <pre id="stats"></pre>
+      <details><summary>Měření načítání</summary>
+        <label><input type="checkbox" id="useBaked" /> upečené textury (npm run bake)</label>
+        <pre id="perfReport"></pre>
+      </details>
+      <p class="help">Myš (držet, nebo zámek myši) = rozhlížení · klik / I = info o objektu · M = mapa (klik = teleport) · WASD = pohyb · Q/E = dolů/nahoru · Shift = rychle · kolečko = rychlost</p>
+    </aside>
+    <aside id="inspector" hidden></aside>
+    <div id="minimap" title="Klik = teleport · M = velká mapa"></div>
+    <div id="crosshair" hidden>+</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

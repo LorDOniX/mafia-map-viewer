@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lost Heaven – prohlížečka modelů</title>
+    <link rel="stylesheet" href="/src/models.css" />
+  </head>
+  <body>
+    <aside id="list">
+      <h1>Modely <a href="/" title="zpět na mapu">↩ mapa</a></h1>
+      <input id="filter" type="search" placeholder="filtr (např. civil, tram, *00)…" autocomplete="off" />
+      <div id="count"></div>
+      <ul id="models"></ul>
+    </aside>
+    <main id="view"></main>
+    <aside id="info">
+      <h2 id="title">vyber model vlevo</h2>
+      <div class="controls">
+        <label>LOD <select id="lodSel"></select></label>
+        <label><input type="checkbox" id="wire" /> drátový model</label>
+        <label><input type="checkbox" id="grid" checked /> mřížka</label>
+        <label><input type="checkbox" id="spin" /> otáčet</label>
+        <label><input type="checkbox" id="light" /> světlé pozadí</label>
+      </div>
+      <div class="actions">
+        <button id="exportGlb" title="Stáhne model jako .glb (glTF) včetně textur – jen pro vlastní použití">Export .glb</button>
+        <button id="copyName">Kopírovat název</button>
+      </div>
+      <div id="details"></div>
+      <p class="help">Myš: levé tlačítko otáčí, pravé posouvá, kolečko přibližuje. Šipky ↑/↓ v seznamu přepínají modely.</p>
+    </aside>
+    <script type="module" src="/src/models.ts"></script>
+  </body>
+</html>
