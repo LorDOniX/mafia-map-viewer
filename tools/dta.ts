@@ -103,6 +103,7 @@ export class DtaArchive {
     const out = new Uint8Array(e.size);
     let outPos = 0;
     let pos = e.dataOffset;
+    let channels = 1;
     for (let b = 0; b < e.blockCount; b++) {
       const blockSize = new DataView(this.read(pos, 4).buffer).getUint32(0, true) & 0xffff;
       pos += 4;
@@ -116,13 +117,56 @@ export class DtaArchive {
         outPos += payload.length;
       } else if (type === 1) {
         outPos = lzssDecompress(payload, out, outPos);
+      } else if (type >= 8 && type <= 32 && (type & 3) === 0) {
+        // compressed 16-bit PCM (sounds in A0): see wavDecompress
+        let data = payload;
+        if (b === 0) {
+          // the first block starts with the 44-byte RIFF header, XOR-ed with the archive key
+          const hdr = payload.slice(0, 44);
+          for (let i = 0; i < 44; i++) hdr[i] ^= this.key[i & 7];
+          out.set(hdr.subarray(0, Math.min(44, out.length - outPos)), outPos);
+          outPos += 44;
+          channels = Math.max(1, new DataView(hdr.buffer).getUint16(22, true));
+          data = payload.subarray(44);
+        }
+        outPos = wavDecompress(data, out, outPos, type, channels);
       } else {
-        // DPCM-compressed audio (types 8..32) – not needed for the map viewer
         throw new Error(`Unsupported block type ${type} in ${e.name}`);
       }
     }
     return out;
   }
+}
+
+/**
+ * Sound blocks (type 8, 12 … 32): per channel an i16 start sample, then one byte per sample
+ * (channels interleaved): bit 7 = sign, bits 0-6 = m, delta = m² · type / 16.
+ * Verified on A0: decoded sizes match the RIFF header exactly and every block ends where the
+ * next block's start sample continues.
+ */
+function wavDecompress(src: Uint8Array, out: Uint8Array, o: number, type: number, channels: number): number {
+  const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  const sv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+  const cur: number[] = [];
+  let p = 0;
+  for (let c = 0; c < channels && p + 2 <= src.length; c++, p += 2) {
+    cur[c] = sv.getInt16(p, true);
+    if (o + 2 <= out.length) dv.setInt16(o, cur[c], true);
+    o += 2;
+  }
+  let c = 0;
+  for (; p < src.length; p++) {
+    const v = src[p];
+    const m = v & 0x7f;
+    const d = (m * m * type) >> 4;
+    let s = cur[c] + (v & 0x80 ? -d : d);
+    s = s < -32768 ? -32768 : s > 32767 ? 32767 : s;
+    cur[c] = s;
+    if (o + 2 <= out.length) dv.setInt16(o, s, true);
+    o += 2;
+    c = c + 1 === channels ? 0 : c + 1;
+  }
+  return o;
 }
 
 /** LZSS + RLE variant used by DTA blocks. Writes into `out` starting at `o`, returns new position. */
@@ -178,13 +222,14 @@ function existing(dir: string): Set<string> {
   return set;
 }
 
-export function extractArchive(archivePath: string, outDir: string, filter?: string, force = false): number {
+export function extractArchive(archivePath: string, outDir: string, filter?: string | ((name: string) => boolean), force = false): number {
   const dta = new DtaArchive(archivePath);
-  const f = filter?.toLowerCase();
+  const f = typeof filter === "string" ? filter.toLowerCase() : undefined;
   let count = 0;
   let failed = 0;
   for (const e of dta.entries) {
     if (f && !e.name.toLowerCase().includes(f)) continue;
+    if (typeof filter === "function" && !filter(e.name.toLowerCase())) continue;
     const target = join(outDir, e.name.toLowerCase());
     try {
       if (!force && existing(dirname(target)).has(basename(target))) continue; // already extracted

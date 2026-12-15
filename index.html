@@ -14,6 +14,9 @@
       <label>Mise
         <select id="mission"></select>
       </label>
+      <div id="timeOfDay" class="tod">Denní doba: <b id="todLabel">–</b>
+        <button id="dayNight" hidden title="Stejná mapa ve druhé denní době (kamera zůstane na místě)"></button>
+      </div>
       <button id="walkBtn" class="wide" title="Spadneš z místa kamery na zem a chodíš (F)">Chodit po mapě (F)</button>
       <label>Dohled <span id="farValue"></span>
         <input id="far" type="range" min="100" max="5000" step="50" value="1500" />
@@ -29,6 +32,9 @@
         <label><input type="checkbox" id="fog" checked /> mlha</label>
         <label><input type="checkbox" id="lay-glows" checked /> záře lamp (glow)</label>
         <label><input type="checkbox" id="lamps" checked /> světla lamp (nejbližších 16)</label>
+        <label><input type="checkbox" id="useLightmaps" checked /> lightmapy (stíny ze hry)</label>
+        <label title="Řeky, továrny, klaksony, ruch čtvrtí – zvuky rozmístěné v misi (A0.dta)"><input type="checkbox" id="sounds" /> zvuky prostředí <small id="soundInfo"></small></label>
+        <input id="soundVol" type="range" min="0" max="1" step="0.05" value="0.8" title="hlasitost zvuků" />
         <label><input type="checkbox" id="wire" /> drátový model</label>
       </fieldset>
       <fieldset>

@@ -6,7 +6,8 @@
 //   MAFIA_DIR="D:\Games\Mafia" npm run data
 //
 // Steps (each one skips work that is already done):
-//   1. extract the DTA archives the viewer needs (A1 missions, A2 models, A6 textures, a8 patch on top)
+//   1. extract the DTA archives the viewer needs (A1 missions, A2 models, A4 animations, A6 textures,
+//      a8 patch on top, from A0 only the sounds the missions use)
 //      into <game>/extracted
 //   2. merge with loose game files (maps/, models/, missions/ in the game folder win, like in the game)
 //      into <game>/viewer-data with lower-case names (hard links where possible → no extra disk space)
@@ -23,7 +24,9 @@
 //                                 /road.bin        crossroads
 //                                 /tree.klz        collisions
 //   viewer-data/models/<name>.4ds                  all models
-//   viewer-data/maps/<name>.bmp                    original textures (fallback, previews, glTF export)
+//   viewer-data/anims/<name>.5ds                   character animations (standing pose for people)
+//   viewer-data/sounds/<name>.wav                  ambient sounds placed in the missions (A0)
+//   viewer-data/maps/<name>.bmp / .tga             original textures (fallback, previews, glTF export)
 //   viewer-data/maps/<name>.btx / .ck.btx          GPU-ready textures
 //
 // The game data stays copyrighted – keep viewer-data local, never publish it.
@@ -34,6 +37,7 @@ import { decodeBMP } from "../src/formats/bmp.ts";
 import { encodeBtx } from "../src/formats/btx.ts";
 import { parse4DS, MtlFlag } from "../src/formats/fourds.ts";
 import { parseScene2, parseCacheBin, ObjectType } from "../src/formats/scene2.ts";
+import { parseDoorData } from "../src/world/doors.ts";
 
 const gameDir = resolve(process.env.MAFIA_DIR ?? "..");
 const extracted = resolve(process.env.MAFIA_EXTRACTED ?? join(gameDir, "extracted"));
@@ -94,19 +98,64 @@ if (!existsSync(doneMarker)) {
   if (complete && !missingArchive) writeFileSync(doneMarker, new Date().toISOString());
   else if (!complete) stop("rozbalování");
 } else console.log("1/4 DTA už rozbalené (smaž extracted/.extract-done pro nové rozbalení)");
+// animations were added later → own marker, so older extractions only need A4
+const animsMarker = join(extracted, ".anims-done");
+if (!stopped && !existsSync(animsMarker) && !timeUp()) {
+  const a4 = findArchive("a4.dta");
+  if (a4) {
+    console.log("  rozbaluji animace postav (A4)…");
+    extractArchive(a4, extracted, "anims/");
+    writeFileSync(animsMarker, new Date().toISOString());
+  } else console.warn(`  ! a4.dta (animace) nenalezen – postavy zůstanou v T-póze`);
+}
+
+// ambient sounds (A0, ~1 GB in total) → only the ones the missions place in the world
+const soundsMarker = join(extracted, ".sounds-v2-done"); // v2: + door sounds
+if (!stopped && !existsSync(soundsMarker) && !timeUp()) {
+  const a0 = findArchive("a0.dta");
+  if (a0) {
+    const wanted = new Set<string>();
+    for (const root of [gameDir, extracted]) {
+      const mdir = list(root).find((d) => d.toLowerCase() === "missions");
+      if (!mdir) continue;
+      for (const m of list(join(root, mdir))) {
+        const f = list(join(root, mdir, m)).find((n) => n.toLowerCase() === "scene2.bin");
+        if (!f) continue;
+        try {
+          for (const o of parseScene2(ab(readFileSync(join(root, mdir, m, f)))).objects) {
+            if (o.sound?.file) wanted.add(`sounds/${o.sound.file}`);
+            if (o.specialType === 6 && o.specialData) for (const snd of parseDoorData(o.specialData).sounds) if (snd) wanted.add(`sounds/${snd.toLowerCase()}`);
+          }
+        } catch {
+          /* reported later */
+        }
+      }
+    }
+    console.log(`  rozbaluji ${wanted.size} zvuků prostředí (A0)…`);
+    extractArchive(a0, extracted, (n) => wanted.has(n));
+    writeFileSync(soundsMarker, new Date().toISOString());
+  } else console.warn(`  ! a0.dta (zvuky) nenalezen – mapa zůstane bez zvuků`);
+}
 
 // ---------- 2. merge loose + extracted into viewer-data ----------
 const roots = [gameDir, extracted]; // first hit wins
-const sources = { missions: new Map<string, Map<string, string>>(), models: new Map<string, string>(), maps: new Map<string, string>() };
+const sources = {
+  missions: new Map<string, Map<string, string>>(),
+  models: new Map<string, string>(),
+  maps: new Map<string, string>(),
+  anims: new Map<string, string>(),
+  sounds: new Map<string, string>(),
+};
+const EXT = { models: [".4ds"], maps: [".bmp", ".tga"], anims: [".5ds"], sounds: [".wav"] } as const;
 for (const root of roots) {
   for (const dir of list(root)) {
     const d = dir.toLowerCase();
-    if (d === "models" || d === "maps") {
+    if (d === "models" || d === "maps" || d === "anims" || d === "sounds") {
       const target = sources[d];
-      const ext = d === "models" ? ".4ds" : ".bmp";
+      const exts: readonly string[] = EXT[d];
       for (const n of list(join(root, dir))) {
         const l = n.toLowerCase();
-        if (l.endsWith(ext) && !target.has(l)) target.set(l, join(root, dir, n));
+        if (exts.some((e) => l.endsWith(e)) && !target.has(l)) target.set(l, join(root, dir, n));
       }
     } else if (d === "missions") {
       for (const m of list(join(root, dir))) {
@@ -145,13 +194,13 @@ function place(src: string, dst: string) {
   }
 }
 if (!stopped) {
-  console.log(`2/4 slučuji do ${out}: ${sources.missions.size} misí, ${sources.models.size} modelů, ${sources.maps.size} textur…`);
+  console.log(`2/4 slučuji do ${out}: ${sources.missions.size} misí, ${sources.models.size} modelů, ${sources.maps.size} textur, ${sources.anims.size} animací, ${sources.sounds.size} zvuků…`);
   outer: for (const [m, files] of sources.missions) {
     mkdirSync(join(out, "missions", m), { recursive: true });
     for (const [n, src] of files) place(src, join(out, "missions", m, n));
     if (timeUp()) break outer;
   }
-  for (const kind of ["models", "maps"] as const) {
+  for (const kind of ["models", "maps", "anims", "sounds"] as const) {
     if (timeUp()) break;
     mkdirSync(join(out, kind), { recursive: true });
     let i = 0;
@@ -228,6 +277,7 @@ if (!stopped) {
       break;
     }
     done++;
+    if (!name.endsWith(".bmp")) continue; // TGAs (few, with alpha) are decoded in the browser
     const srcTime = statSync(src).mtimeMs;
     for (const ck of colorKeyed.has(name) ? [false, true] : [false]) {
       const file = `${name}${ck ? ".ck" : ""}.btx`;
@@ -271,7 +321,9 @@ if (!stopped) {
   const report: string[] = [];
   const missions: Record<string, { files: string[]; objects: number; buildings: number; models: number; missingModels: number; missingTextures: number }> = {};
   const texOf = (key: string) => (scan[key]?.textures ?? []).filter((t) => !t.startsWith("ck:"));
-  const hasMap = (t: string) => sources.maps.has(t) || !t.endsWith(".bmp");
+  // referenced by bazen.4ds but not shipped with the game either (the game shows the material colour)
+  const ABSENT_IN_GAME = new Set(["water_079_c_0000.bmp"]);
+  const hasMap = (t: string) => sources.maps.has(t) || ABSENT_IN_GAME.has(t) || !/\.(bmp|tga)$/.test(t);
   let problems = 0;
   for (const [m, files] of [...sources.missions].sort((a, b) => a[0].localeCompare(b[0]))) {
     const need = new Set<string>();
@@ -313,8 +365,8 @@ if (!stopped) {
     }
   }
   const nonBmp = new Set<string>();
-  for (const info of Object.values(scan)) for (const t of info.textures) if (!t.startsWith("ck:") && !t.endsWith(".bmp")) nonBmp.add(t);
-  if (nonBmp.size) report.push(`\nTextury v jiném formátu než BMP (zatím se nenačítají): ${[...nonBmp].sort().join(", ")}`);
+  for (const info of Object.values(scan)) for (const t of info.textures) if (!t.startsWith("ck:") && !/\.(bmp|tga)$/.test(t)) nonBmp.add(t);
+  if (nonBmp.size) report.push(`\nTextury v nepodporovaném formátu: ${[...nonBmp].sort().join(", ")}`);
 
   const models = [...sources.models.keys()].sort().map((n) => [n, statSync(join(out, "models", n)).size] as [string, number]);
   writeFileSync(

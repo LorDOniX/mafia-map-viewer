@@ -1,8 +1,10 @@
+import { applyLightmaps, removeLightmaps, lightmapsEnabled } from "./lightmaps.ts";
 import * as THREE from "three";
 import { perf } from "./perf.ts";
-import { fetchGameFile, loadModel, frameLocalMatrix, type ModelTemplate } from "./assets.ts";
+import { fetchGameFile, loadModel, frameLocalMatrix, type ModelTemplate, type ModelPart } from "./assets.ts";
 import { PartBatch, type PlacementInfo } from "./batches.ts";
 import { MergedChunk, isMergeable, mergeBatches } from "./merge.ts";
+import type { DoorDef } from "./doors.ts";
 import { parseScene2, parseCacheBin, ObjectType, LightType, type Scene2, type SceneObject, type CacheObject } from "../formats/scene2.ts";
 
 export type LayerId = "backdrop" | "scene4ds" | "objects" | "cache";
@@ -34,10 +36,18 @@ export interface LoadedMission {
   /** point / spot lights from scene2 (mission space) – too many for real-time, see LightPool */
   localLights: LocalLight[];
   fog: MissionFog | null;
+  /** overall global light level in game (gamma) units, 0 = black night … 1 = full day */
+  daylight: number;
   bounds: THREE.Box3;
   startPosition: THREE.Vector3 | null;
   info: { placements: number; uniqueModels: number; drawables: number; triangles: number };
   chunks: MergedChunk[];
+  /** characters placed in scene2 (rendered animated by main, not batched) */
+  people: { tpl: ModelTemplate; placement: PlacementInfo }[];
+  /** doors (special type 6) that are frames of scene.4ds – animated by doors.ts, not batched */
+  doors: DoorDef[];
+  /** trams / elevated trains (special type 8) – moved along the rails by transit.ts, not batched */
+  vehicles: { tpl: ModelTemplate; placement: PlacementInfo }[];
   /** per-frame update: LOD re-bucketing (throttled internally) */
   update(camera: THREE.Camera, lodScale: number): void;
   /** call after changing PartBatch.hidden flags */
@@ -65,6 +75,10 @@ export interface MissionFog {
 }
 
 type Progress = (msg: string, fraction?: number) => void;
+
+const srgbToLinear = (c: number) => (c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4));
+/** game colours are gamma-space (sRGB) values */
+const gameColor = (c: ArrayLike<number>) => new THREE.Color().setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
 
 function objLocalMatrix(o: SceneObject): THREE.Matrix4 {
   return frameLocalMatrix({
@@ -118,6 +132,8 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const info = { placements: 0, uniqueModels: 0, drawables: 0, triangles: 0 };
   const placements: PlacementInfo[] = [];
   const batches: PartBatch[] = [];
+  const people: LoadedMission["people"] = [];
+  const vehicles: LoadedMission["vehicles"] = [];
 
   const addBatches = (tpl: ModelTemplate, list: PlacementInfo[], target: THREE.Group) => {
     for (const part of tpl.parts) {
@@ -132,11 +148,40 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   // --- scene.4ds (terrain / city base) ---
   progress("Načítám scene.4ds…", 0.05);
   const sceneTpl = await loadModel(`${base}/scene.4ds`);
+  if (sceneTpl) {
+    if (lightmapsEnabled()) perf.time("lightmapy", () => applyLightmaps(sceneTpl, scene2));
+    else removeLightmaps(sceneTpl);
+  }
   perf.phase("scene.4ds");
   const hidden = new Set(scene2.objects.filter((o) => o.hidden).map((o) => o.name));
+  const doors: DoorDef[] = [];
   if (sceneTpl) {
+    // doors: the door frame and everything below it (handles, glass) swing together
+    const doorData = new Map<string, Uint8Array>();
+    for (const o of scene2.objects) if (o.specialType === 6 && o.specialData) doorData.set(o.name.toLowerCase(), o.specialData);
+    const byIndex = new Map(sceneTpl.raw.frames.map((f) => [f.index, f]));
+    const doorOf = (f: { parentId: number; name: string } | undefined): string | null => {
+      for (let guard = 0; f && guard < 32; guard++) {
+        if (doorData.has(f.name.toLowerCase())) return f.name;
+        f = f.parentId ? byIndex.get(f.parentId) : undefined;
+      }
+      return null;
+    };
+    const doorParts = new Map<string, ModelPart[]>();
     for (const part of sceneTpl.parts) {
-      if (hidden.has(part.name)) continue;
+      const door = doorData.size ? doorOf(part.frame) : null;
+      if (!door || hidden.has(part.name)) continue;
+      let list = doorParts.get(door);
+      if (!list) doorParts.set(door, (list = []));
+      list.push(part);
+    }
+    for (const [name, parts] of doorParts) {
+      const frame = sceneTpl.frameMatrices.get(name);
+      if (frame) doors.push({ name, frame, parts, data: doorData.get(name.toLowerCase())! });
+    }
+    const inDoor = new Set(doors.flatMap((d) => d.parts));
+    for (const part of sceneTpl.parts) {
+      if (hidden.has(part.name) || inDoor.has(part)) continue;
       const p: PlacementInfo = { source: "scene.4ds", name: part.name, model: `${base}/scene.4ds`, matrix: new THREE.Matrix4(), index: placements.length };
       placements.push(p);
       const b = new PartBatch(sceneTpl, part, [p]);
@@ -210,7 +255,15 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
       done++;
       if (done % 20 === 0 || done === groups.size) progress(`Modely ${done}/${groups.size}`, 0.1 + 0.85 * (done / groups.size));
       if (!tpl) return;
-      if (g.objects.length) addBatches(tpl, g.objects, layers.objects);
+      if (g.objects.length) {
+        const still = g.objects.filter((p) => {
+          if (tpl.skin?.human) people.push({ tpl, placement: p });
+          else if (p.specialType === 8) vehicles.push({ tpl, placement: p });
+          else return true;
+          return false;
+        });
+        if (still.length) addBatches(tpl, still, layers.objects);
+      }
       if (g.cache.length) addBatches(tpl, g.cache, layers.cache);
       if (tpl.glows.length) collectGlows(tpl, [...g.objects, ...g.cache]);
       if (g.backdrop.length) addBatches(tpl, g.backdrop, layers.backdrop);
@@ -264,26 +317,30 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const localLights: LocalLight[] = [];
   let fog: MissionFog | null = null;
   const isGlobal = (o: SceneObject) => !o.parent || o.parent.toLowerCase() === "primary sector";
+  // The game lights in gamma space with D3D fixed function: texel × (Σ ambient + Σ diffuse·N·L).
+  // three lights in linear space, so a raw game colour (0.36 at night) would look ~0.63 bright.
+  // Convert the gamma-space sums: ambient → lin(A), each directional → lin(A + D) − lin(A), so a
+  // face turned to the light gets exactly the game's brightness.
+  const ambientSum = [0, 0, 0];
+  const directionals: { color: number[]; dir: THREE.Vector3 }[] = [];
   for (const o of scene2.objects) {
     if (o.type !== ObjectType.Light || !o.light || o.hidden) continue;
     const L = o.light;
-    const color = new THREE.Color(L.color[0], L.color[1], L.color[2]);
     const wm = resolveWorld(o);
     switch (L.type) {
       case LightType.Ambient:
         if (o.name.toLowerCase() === "backdrop" || !isGlobal(o)) break;
-        lights.push(new THREE.AmbientLight(color, L.power * Math.PI * 0.9));
+        for (let i = 0; i < 3; i++) ambientSum[i] += L.color[i] * L.power;
         break;
-      case LightType.Directional: {
+      case LightType.Directional:
         if (!isGlobal(o)) break;
-        const dl = new THREE.DirectionalLight(color, L.power * Math.PI * 0.8);
-        const dir = new THREE.Vector3(0, 0, 1).transformDirection(wm);
-        dl.position.copy(dir.multiplyScalar(-1000));
-        lights.push(dl);
+        directionals.push({
+          color: L.color.map((c) => c * L.power),
+          dir: new THREE.Vector3(0, 0, 1).transformDirection(wm),
+        });
         break;
-      }
       case LightType.Fog:
-        if (!fog && !o.parent) fog = { color, nearPct: L.near / 100, farPct: L.far / 100 };
+        if (!fog && !o.parent) fog = { color: gameColor(L.color), nearPct: L.near / 100, farPct: L.far / 100 };
         break;
       case LightType.Point:
       case LightType.Spot:
@@ -293,7 +350,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
           type: L.type,
           position: new THREE.Vector3().setFromMatrixPosition(wm),
           direction: new THREE.Vector3(0, 0, 1).transformDirection(wm),
-          color,
+          color: gameColor(L.color),
           power: L.power,
           near: L.near,
           far: L.far,
@@ -303,7 +360,19 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
         break;
     }
   }
-  if (!lights.some((l) => l instanceof THREE.AmbientLight)) lights.push(new THREE.AmbientLight(0xffffff, 1.5));
+  const hasGlobal = directionals.length > 0 || ambientSum.some((c) => c > 0);
+  if (!hasGlobal) ambientSum.fill(0.75); // missions without lights (rare): neutral grey
+  const lin = (c: number) => srgbToLinear(Math.min(1, Math.max(0, c)));
+  const ambientLin = ambientSum.map(lin);
+  lights.push(new THREE.AmbientLight(new THREE.Color(...(ambientLin as [number, number, number])), Math.PI));
+  for (const d of directionals) {
+    const c = d.color.map((v, i) => Math.max(0, lin(ambientSum[i] + v) - ambientLin[i])) as [number, number, number];
+    const dl = new THREE.DirectionalLight(new THREE.Color(...c), Math.PI);
+    dl.position.copy(d.dir.multiplyScalar(-1000));
+    lights.push(dl);
+  }
+  // brightness of the scene (gamma, 0..1) for the night look: lamp glows, window lights, sky
+  const daylight = Math.min(1, (ambientSum[0] + ambientSum[1] + ambientSum[2]) / 3 + Math.max(0, ...directionals.map((d) => (d.color[0] + d.color[1] + d.color[2]) / 3)));
   for (const l of lights) root.add(l);
 
   for (const [tex, e] of glowPoints) {
@@ -383,6 +452,9 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   progress("Hotovo", 1);
   return {
     chunks,
+    people,
+    vehicles,
+    doors,
     refreshHidden,
     name,
     root,
@@ -396,6 +468,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     lights,
     localLights,
     fog,
+    daylight,
     bounds,
     startPosition,
     info,

@@ -19,7 +19,7 @@ export function linkResolver(mission: LoadedMission, klz: CollisionData) {
     const name = klz.links[link];
     let res: { pos: PosAttr; matrix: THREE.Matrix4 } | null = null;
     const scenePart = parts.get(name);
-    if (scenePart) res = { pos: scenePart.lods[0].geometry.getAttribute("position"), matrix: scenePart.matrix };
+    if (scenePart) res = { pos: (scenePart.baseLods ?? scenePart.lods)[0].geometry.getAttribute("position"), matrix: scenePart.matrix };
     else {
       const o = objects.get(name);
       const wm = mission.objectMatrices.get(name);

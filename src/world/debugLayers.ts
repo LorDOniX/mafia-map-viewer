@@ -178,7 +178,7 @@ export class DebugLayers {
       let res: { pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; matrix: THREE.Matrix4 } | null = null;
       const tpl = mission.sceneModel;
       const scenePart = tpl?.parts.find((p) => p.name === name);
-      if (scenePart) res = { pos: scenePart.lods[0].geometry.getAttribute("position"), matrix: scenePart.matrix };
+      if (scenePart) res = { pos: (scenePart.baseLods ?? scenePart.lods)[0].geometry.getAttribute("position"), matrix: scenePart.matrix };
       else {
         const o = mission.scene2.objects.find((x) => x.name === name);
         const wm = mission.objectMatrices.get(name);

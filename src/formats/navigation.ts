@@ -42,8 +42,15 @@ export function parseCheckBin(buffer: ArrayBuffer): CheckPoint[] {
 }
 
 export interface RoadData {
-  crossroads: { position: Vec3; semaphore: number; speed: number }[];
-  waypoints: { position: Vec3; speed: number }[];
+  crossroads: {
+    position: Vec3;
+    semaphore: number;
+    speed: number;
+    /** up to 4 roads leaving the crossroad: neighbouring crossroad index + length */
+    arms: { target: number; length: number }[];
+  }[];
+  /** road centre lines between crossroads; prev / next: waypoint index | 0x8000, or a crossroad index */
+  waypoints: { position: Vec3; speed: number; prev: number; next: number }[];
 }
 
 export function parseRoadBin(buffer: ArrayBuffer): RoadData {
@@ -56,16 +63,28 @@ export function parseRoadBin(buffer: ArrayBuffer): RoadData {
     const semaphore = r.u8();
     r.skip(3);
     const speed = r.f32();
-    r.skip(8 + 4 * 52);
-    crossroads.push({ position, semaphore, speed });
+    r.skip(8);
+    // 4 arms × 13 u32: u16 target (0xffff = none) + pad, f32 length, f32 direction, lane setup …
+    const arms: { target: number; length: number }[] = [];
+    for (let a = 0; a < 4; a++) {
+      const start = r.pos;
+      const target = r.u16();
+      r.skip(2);
+      const length = r.f32();
+      if (target !== 0xffff && target < nc) arms.push({ target, length });
+      r.pos = start + 52;
+    }
+    crossroads.push({ position, semaphore, speed, arms });
   }
   const nw = r.u32();
   const waypoints: RoadData["waypoints"] = [];
   for (let i = 0; i < nw && r.pos + 24 <= r.length; i++) {
     const position = r.vec3();
     const speed = r.f32();
-    r.skip(8);
-    waypoints.push({ position, speed });
+    const prev = r.u16();
+    const next = r.u16();
+    r.skip(4);
+    waypoints.push({ position, speed, prev, next });
   }
   return { crossroads, waypoints };
 }

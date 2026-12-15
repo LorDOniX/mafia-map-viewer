@@ -1,10 +1,13 @@
 // Ambient life: pedestrians and traffic the game would spawn at runtime.
 // Model lists come from the mission's own setup objects in scene2.bin (special type 18 = pedestrians,
-// 12 = traffic); positions come from check.bin (type 1 = walkway, type 4 = car lane).
-// It is a static snapshot around the camera, not a simulation.
+// 12 = traffic). Pedestrians walk the check.bin walkway graph (type 1), cars drive the road.bin road
+// network (crossroads + waypoint chains, see lanes.ts). The check.bin type 4/8 "lanes" are tram rails
+// (transit.ts). About two thirds of the pedestrians walk, the rest stand and idle.
 import * as THREE from "three";
 import { fetchGameFile, loadModel, type ModelTemplate } from "./assets.ts";
-import { parseCheckBin, type CheckPoint } from "../formats/navigation.ts";
+import { Character, loadClip, measureGait, type CharacterClip } from "./characters.ts";
+import { parseCheckBin, parseRoadBin, type CheckPoint } from "../formats/navigation.ts";
+import { roadNet, type LaneNet } from "./lanes.ts";
 import type { LoadedMission } from "./mission.ts";
 
 export interface AmbientDefs {
@@ -40,6 +43,50 @@ export function parseAmbientDefs(mission: LoadedMission): AmbientDefs {
   return { pedestrians: [...pedestrians], cars: [...cars.values()] };
 }
 
+const IDLE_ANIMS = ["stuj", "nuda01", "nuda02", "nuda03"];
+const WALK_ANIMS = { male: "walk1", female: "walk woman1" };
+
+interface Car {
+  tpl: ModelTemplate;
+  /** lane nodes (LaneNet indices): driving from → to, then on to `next` */
+  from: number;
+  to: number;
+  next: number;
+  rand: () => number;
+  dist: number;
+  speed: number;
+  maxSpeed: number;
+  yaw: number;
+  wheelAngle: number;
+  /** mission-local placement */
+  matrix: THREE.Matrix4;
+  dir: THREE.Vector3;
+}
+
+interface CarModel {
+  cars: Car[];
+  parts: { mesh: THREE.InstancedMesh; matrix: THREE.Matrix4; wheelRadius: number }[];
+}
+
+/** random continuation of a lane node, -1 if none */
+function pickNext(net: LaneNet, i: number, rand: () => number): number {
+  const n = net.next[i];
+  return n.length ? n[Math.floor(rand() * n.length)] : -1;
+}
+
+interface Walker {
+  ch: Character;
+  from: number;
+  to: number;
+  /** metres travelled on the current segment */
+  dist: number;
+  speed: number;
+  yawOffset: number;
+  side: number;
+  yaw: number;
+  rand: () => number;
+}
+
 /** small deterministic RNG so a respawn at the same spot looks the same */
 function rng(seed: number) {
   let s = seed >>> 0 || 1;
@@ -50,8 +97,13 @@ export class AmbientLife {
   readonly group = new THREE.Group();
   defs: AmbientDefs;
   private points: CheckPoint[] | null = null;
+  private roads: LaneNet | null = null;
   private loaded = false;
   private mission: LoadedMission;
+  private walkers: Walker[] = [];
+  private cars: Car[] = [];
+  private carModels: CarModel[] = [];
+  private idlers: Character[] = [];
 
   constructor(mission: LoadedMission) {
     this.mission = mission;
@@ -63,12 +115,23 @@ export class AmbientLife {
   private async loadPoints() {
     if (this.loaded) return this.points;
     this.loaded = true;
-    const buf = await fetchGameFile(`missions/${this.mission.name}/check.bin`);
+    const [buf, road] = await Promise.all([fetchGameFile(`missions/${this.mission.name}/check.bin`), fetchGameFile(`missions/${this.mission.name}/road.bin`)]);
     this.points = buf ? parseCheckBin(buf) : null;
+    try {
+      this.roads = road ? roadNet(parseRoadBin(road)) : null;
+    } catch (e) {
+      console.warn("road.bin", e);
+    }
     return this.points;
   }
 
   clear() {
+    for (const w of this.walkers) w.ch.dispose();
+    for (const c of this.idlers) c.dispose();
+    this.walkers = [];
+    this.idlers = [];
+    this.cars = [];
+    this.carModels = [];
     for (const c of [...this.group.children]) {
       c.removeFromParent();
       (c as THREE.InstancedMesh).dispose?.();
@@ -83,8 +146,9 @@ export class AmbientLife {
   /** spawn around a point given in mission-local coordinates; returns a status line */
   async spawn(centerLocal: THREE.Vector3, radius: number, pedCount: number, carCount: number): Promise<string> {
     this.clear();
-    const pts = await this.loadPoints();
-    if (!pts) return "mise nemá check.bin, není kam postavy rozmístit";
+    const pts = (await this.loadPoints()) ?? [];
+    const roads = this.roads;
+    if (!pts.length && !roads) return "mise nemá check.bin ani road.bin, není kam postavy a auta rozmístit";
     // load the templates first so only models that really exist get placed
     const load = async <T extends { model: string }>(list: T[]) =>
       (await Promise.all(list.map(async (x) => ({ ...x, tpl: await loadModel(x.model) })))).filter((x) => x.tpl) as (T & { tpl: ModelTemplate })[];
@@ -133,6 +197,20 @@ export class AmbientLife {
       list.push(m);
     };
 
+    const idleClips = (await Promise.all(IDLE_ANIMS.map(loadClip))).filter((c): c is CharacterClip => !!c);
+    const walkClips = new Map<string, CharacterClip | null>();
+    for (const n of new Set(Object.values(WALK_ANIMS))) walkClips.set(n, await loadClip(n));
+    const gaits = new Map<string, { clip: CharacterClip; speed: number; forward: number } | null>();
+    const gaitOf = (tpl: ModelTemplate) => {
+      if (gaits.has(tpl.name)) return gaits.get(tpl.name)!;
+      const female = /zena|woman|girl/.test(tpl.name);
+      const clip = walkClips.get(female ? WALK_ANIMS.female : WALK_ANIMS.male) ?? walkClips.get(WALK_ANIMS.male) ?? null;
+      const g = clip ? measureGait(tpl, clip.anim) : null;
+      const res = clip && g ? { clip, ...g } : null;
+      gaits.set(tpl.name, res);
+      return res;
+    };
+    let walking = 0;
     let peds = 0;
     if (pedestrians.length) {
       const cand = near(1).sort(() => rand() - 0.5);
@@ -141,25 +219,204 @@ export class AmbientLife {
         const p = pts[i].position;
         if (!free(p[0], p[2], 2)) continue;
         placed.push([p[0], p[2]]);
-        put(pick(pedestrians).tpl, p, heading(i, 1) + (rand() < 0.5 ? Math.PI : 0), 1.2);
         peds++;
+        const tpl = pick(pedestrians).tpl;
+        if (!tpl.skin?.human) {
+          put(tpl, p, heading(i, 1) + (rand() < 0.5 ? Math.PI : 0), 1.2);
+          continue;
+        }
+        const ch = new Character(tpl);
+        this.group.add(ch.root);
+        const gait = gaitOf(tpl);
+        const next = this.walkTargets(i, -1);
+        if (gait && next.length && rand() < 0.65) {
+          const to = pick(next);
+          const w: Walker = { ch, from: i, to, dist: rand() * 0.5, speed: gait.speed * (0.9 + rand() * 0.2), yawOffset: gait.forward > 0 ? 0 : Math.PI, side: (rand() - 0.5) * 1.2, yaw: NaN, rand };
+          ch.play(gait.clip, rand(), w.speed / gait.speed);
+          this.walkers.push(w);
+          this.placeWalker(w, 0);
+          walking++;
+        } else {
+          const o = ch.root;
+          o.position.set(p[0] + (rand() - 0.5) * 1.2, p[1], p[2] + (rand() - 0.5) * 1.2);
+          o.rotation.y = heading(i, 1) + (rand() < 0.5 ? Math.PI : 0) + (rand() - 0.5);
+          if (idleClips.length) ch.play(pick(idleClips), rand(), 0.9 + rand() * 0.2);
+          this.idlers.push(ch);
+        }
       }
     }
     let nCars = 0;
-    if (cars.length) {
-      const cand = near(4).sort(() => rand() - 0.5);
+    const carsByModel = new Map<ModelTemplate, Car[]>();
+    if (cars.length && roads) {
+      const cand = roads.pos
+        .map((p, i) => i)
+        .filter((i) => {
+          const p = roads.pos[i];
+          return (p.x - centerLocal.x) ** 2 + (p.z - centerLocal.z) ** 2 < r2 && Math.abs(p.y - centerLocal.y) < 250 && roads.next[i].length > 0;
+        })
+        .sort(() => rand() - 0.5);
       for (const i of cand) {
         if (nCars >= carCount) break;
-        const p = pts[i].position;
-        if (!free(p[0], p[2], 9)) continue;
-        placed.push([p[0], p[2]]);
-        put(pickWeighted().tpl, p, heading(i, 4), 0);
+        const p = roads.pos[i];
+        if (!free(p.x, p.z, 9)) continue;
+        const crand = rng(i * 2654435761);
+        const to = pickNext(roads, i, crand);
+        if (to < 0) continue;
+        const next = pickNext(roads, to, crand);
+        placed.push([p.x, p.z]);
+        const tpl = pickWeighted().tpl;
+        const maxSpeed = 10 + rand() * 5;
+        const car: Car = { tpl, from: i, to, next, rand: crand, dist: rand() * 3, speed: maxSpeed * 0.7, maxSpeed, yaw: NaN, wheelAngle: rand() * 6, matrix: new THREE.Matrix4(), dir: new THREE.Vector3() };
+        let list = carsByModel.get(tpl);
+        if (!list) carsByModel.set(tpl, (list = []));
+        list.push(car);
         nCars++;
       }
     }
+    for (const [tpl, list] of carsByModel) this.addCarModel(tpl, list);
 
     for (const [tpl, mats] of byModel) this.addInstances(tpl, mats);
-    return `${peds} chodců a ${nCars} aut v okruhu ${radius} m`;
+    return `${peds} chodců (${walking} chodí) a ${nCars} jezdících aut v okruhu ${radius} m`;
+  }
+
+  /** walkway neighbours of a point, without going straight back if there is another way */
+  private walkTargets(i: number, prev: number): number[] {
+    const pts = this.points!;
+    const all = pts[i].links.map((l) => l.target).filter((t) => t !== i && (pts[t]?.type & 0xff) === 1);
+    const forward = all.filter((t) => t !== prev);
+    return forward.length ? forward : all;
+  }
+
+  private placeWalker(w: Walker, dt: number) {
+    const pts = this.points!;
+    const a = pts[w.from].position;
+    const b = pts[w.to].position;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const len = Math.hypot(dx, dz) || 0.001;
+    const t = Math.min(w.dist / len, 1);
+    // keep a small sideways offset so people on the same path do not walk inside each other
+    const sx = (dz / len) * w.side;
+    const sz = (-dx / len) * w.side;
+    w.ch.root.position.set(a[0] + dx * t + sx, a[1] + (b[1] - a[1]) * t, a[2] + dz * t + sz);
+    const target = Math.atan2(dx, dz) + w.yawOffset;
+    if (Number.isNaN(w.yaw)) w.yaw = target;
+    else {
+      let d = target - w.yaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      w.yaw += d * Math.min(1, dt * 5);
+    }
+    w.ch.root.rotation.y = w.yaw;
+  }
+
+  private addCarModel(tpl: ModelTemplate, cars: Car[]) {
+    const parts: CarModel["parts"] = [];
+    for (const part of tpl.parts) {
+      if (part.billboardAxis !== undefined) continue;
+      const lod = part.lods[0];
+      if (!lod) continue;
+      const mesh = new THREE.InstancedMesh(lod.geometry, lod.materials.length === 1 ? lod.materials[0] : lod.materials, cars.length);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.frustumCulled = false; // instances move
+      mesh.userData.ambient = tpl.name;
+      this.group.add(mesh);
+      // wheels (WHL0, WHR1…) roll around their local x axis
+      const wheel = /^wh[lr]\d/i.test(part.name);
+      const box = lod.geometry.boundingBox;
+      const radius = wheel && box ? Math.max(0.2, (box.max.y - box.min.y) / 2) : 0;
+      parts.push({ mesh, matrix: part.matrix, wheelRadius: radius });
+    }
+    this.cars.push(...cars);
+    this.carModels.push({ cars, parts });
+  }
+
+  private driveCars(dt: number) {
+    const net = this.roads!;
+    const P = net.pos;
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    for (const car of this.cars) {
+      // keep distance to the car in front (any car ahead within a narrow cone)
+      let limit = car.maxSpeed;
+      if (net.speed[car.to] > 0) limit = Math.min(limit, net.speed[car.to] * 1.15);
+      const pos = a.setFromMatrixPosition(car.matrix);
+      for (const other of this.cars) {
+        if (other === car) continue;
+        b.setFromMatrixPosition(other.matrix).sub(pos);
+        const ahead = b.dot(car.dir);
+        if (ahead <= 0 || ahead > 18) continue;
+        const side = Math.sqrt(Math.max(0, b.lengthSq() - ahead * ahead));
+        if (side > 2) continue;
+        limit = Math.min(limit, Math.max(0, (ahead - 7) * 1.2));
+      }
+      // slow down before sharp bends and turns at crossroads
+      if (car.next >= 0) {
+        const p0 = P[car.from], p1 = P[car.to], p2 = P[car.next];
+        const d1 = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+        const d2 = Math.atan2(p2.x - p1.x, p2.z - p1.z);
+        const turn = Math.abs(Math.atan2(Math.sin(d2 - d1), Math.cos(d2 - d1)));
+        const left = Math.hypot(p1.x - p0.x, p1.z - p0.z) - car.dist;
+        if (turn > 0.4 && left < 25) limit = Math.min(limit, Math.max(4, car.maxSpeed * (1 - turn / 2)));
+      }
+      car.speed += THREE.MathUtils.clamp(limit - car.speed, -8 * dt, 3 * dt);
+      car.speed = Math.max(0, car.speed);
+      car.dist += car.speed * dt;
+      car.wheelAngle += (car.speed * dt) / 0.4;
+      for (let guard = 0; guard < 4; guard++) {
+        const p0 = P[car.from], p1 = P[car.to];
+        const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (car.dist < len || car.next < 0) break;
+        car.dist -= len;
+        car.from = car.to;
+        car.to = car.next;
+        car.next = pickNext(net, car.to, car.rand);
+      }
+      const p0 = P[car.from], p1 = P[car.to];
+      const dx = p1.x - p0.x, dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dz) || 0.001;
+      const t = Math.min(car.dist / len, 1);
+      const target = Math.atan2(dx, dz);
+      if (Number.isNaN(car.yaw)) car.yaw = target;
+      else car.yaw += Math.atan2(Math.sin(target - car.yaw), Math.cos(target - car.yaw)) * Math.min(1, dt * 4);
+      car.matrix.makeRotationY(car.yaw).setPosition(p0.x + dx * t, p0.y + (p1.y - p0.y) * t, p0.z + dz * t);
+      car.dir.set(Math.sin(car.yaw), 0, Math.cos(car.yaw));
+    }
+    const m = new THREE.Matrix4();
+    const spin = new THREE.Matrix4();
+    for (const model of this.carModels) {
+      for (const part of model.parts) {
+        model.cars.forEach((car, k) => {
+          m.multiplyMatrices(car.matrix, part.matrix);
+          if (part.wheelRadius) m.multiply(spin.makeRotationX((car.wheelAngle * 0.4) / part.wheelRadius));
+          part.mesh.setMatrixAt(k, m);
+        });
+        part.mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  /** per-frame animation + walking + driving */
+  update(dt: number) {
+    if (!this.walkers.length && !this.idlers.length && !this.cars.length) return;
+    dt = Math.min(dt, 0.1);
+    if (this.cars.length) this.driveCars(dt);
+    const pts = this.points ?? [];
+    for (const w of this.walkers) {
+      w.dist += w.speed * dt;
+      for (let guard = 0; guard < 4; guard++) {
+        const a = pts[w.from].position;
+        const b = pts[w.to].position;
+        const len = Math.hypot(b[0] - a[0], b[2] - a[2]);
+        if (w.dist < len) break;
+        w.dist -= len;
+        const next = this.walkTargets(w.to, w.from);
+        w.from = w.to;
+        w.to = next.length ? next[Math.floor(w.rand() * next.length)] : w.from;
+      }
+      this.placeWalker(w, dt);
+      w.ch.update(dt);
+    }
+    for (const c of this.idlers) c.update(dt);
   }
 
   private addInstances(tpl: ModelTemplate, mats: THREE.Matrix4[]) {

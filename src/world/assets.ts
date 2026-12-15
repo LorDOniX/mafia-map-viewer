@@ -1,7 +1,10 @@
 import * as THREE from "three";
 import { decodeBMP } from "../formats/bmp.ts";
+import { decodeTGA } from "../formats/tga.ts";
 import { parseBtx } from "../formats/btx.ts";
 import { perf } from "./perf.ts";
+import { parse5DS, type Anim5DS } from "../formats/fiveds.ts";
+import { poseVertices, skinAttributes } from "./skin.ts";
 import { parse4DS, MtlFlag, FrameType, VisualType, type Model4DS, type Material4DS, type Frame4DS, type Lod } from "../formats/fourds.ts";
 
 // ---------------- File loading ----------------
@@ -133,7 +136,7 @@ export async function loadRawTexture(name: string, colorKey: boolean): Promise<T
   const buf = await fetchGameFile(`maps/${name}`);
   if (!buf) return null;
   try {
-    const img = decodeBMP(buf, colorKey);
+    const img = /\.tga$/i.test(name) ? decodeTGA(buf) : decodeBMP(buf, colorKey);
     const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
     tex.generateMipmaps = true;
     return finishTexture(tex, name) as THREE.DataTexture;
@@ -142,13 +145,32 @@ export async function loadRawTexture(name: string, colorKey: boolean): Promise<T
   }
 }
 
+/** textures that materials reference but the game itself does not ship (the game shows the diffuse colour) */
+export const ABSENT_IN_GAME = new Set(["water_079_c_0000.bmp"]);
+
 export function loadTexture(name: string, colorKey: boolean): Promise<THREE.Texture | null> {
   const key = `${name}|${colorKey ? 1 : 0}`;
   let p = textureCache.get(key);
   if (!p) {
     p = (async () => {
+      if (ABSENT_IN_GAME.has(name.toLowerCase())) return null;
+      if (/\.tga$/i.test(name)) {
+        // few TGAs in the world (puddle reflections); never baked, decoded here with their alpha
+        const buf = await fetchGameFile(`maps/${name}`);
+        try {
+          if (!buf) throw new Error("missing");
+          const img = decodeTGA(buf);
+          const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
+          tex.generateMipmaps = true;
+          tex.userData.hasAlpha = img.hasAlpha;
+          return finishTexture(tex, name);
+        } catch {
+          stats.missingTextures.add(name);
+          return null;
+        }
+      }
       if (!/\.bmp$/i.test(name)) {
-        stats.missingTextures.add(name); // TGA etc. not supported yet
+        stats.missingTextures.add(name);
         return null;
       }
       // "tex/<0|1>/name": the dev server answers with the baked .btx if there is one, else the BMP
@@ -220,7 +242,8 @@ async function createMaterial(m: Material4DS): Promise<THREE.Material> {
     mat.reflectivity = THREE.MathUtils.clamp(m.envLevel ?? 0.5, 0, 1);
     mat.combine = f & EnvBlend.Multiply ? THREE.MultiplyOperation : f & EnvBlend.Additive ? THREE.AddOperation : THREE.MixOperation;
   }
-  if (alphaMap || m.opacity < 0.999 || additive) {
+  const imageAlpha = !!map?.userData.hasAlpha;
+  if (alphaMap || m.opacity < 0.999 || additive || imageAlpha) {
     mat.transparent = true;
     mat.depthWrite = false;
   }
@@ -239,6 +262,8 @@ interface AnimatedMaterial {
   material: THREE.MeshLambertMaterial;
   frames: (THREE.Texture | null)[];
   delay: number;
+  /** derived materials (lightmapped copies) that show the same frames */
+  followers: THREE.MeshBasicMaterial[];
 }
 const animated: AnimatedMaterial[] = [];
 
@@ -247,7 +272,7 @@ function registerAnimation(material: THREE.MeshLambertMaterial, m: Material4DS, 
   if (!match) return;
   const [, prefix, digits, ext] = match;
   const start = parseInt(digits, 10);
-  const entry: AnimatedMaterial = { material, frames: [material.map], delay: Math.max(m.animDelay ?? 100, 16) };
+  const entry: AnimatedMaterial = { material, frames: [material.map], delay: Math.max(m.animDelay ?? 100, 16), followers: [] };
   animated.push(entry);
   for (let i = 1; i < m.animFrames!; i++) {
     const name = `${prefix}${String(start + i).padStart(digits.length, "0")}${ext}`;
@@ -261,8 +286,14 @@ export function updateAnimatedTextures(timeMs: number) {
     if (tex && a.material.map !== tex) {
       a.material.map = tex;
       a.material.emissiveMap = tex;
+      for (const f of a.followers) f.map = tex;
     }
   }
+}
+
+/** let `copy` show the animation frames of `source` too */
+export function followAnimation(source: THREE.Material, copy: THREE.MeshBasicMaterial) {
+  for (const a of animated) if (a.material === source) a.followers.push(copy);
 }
 
 // ---------------- Billboards ----------------
@@ -327,6 +358,8 @@ export interface ModelPart {
   name: string;
   lods: PartLod[];
   matrix: THREE.Matrix4;
+  /** original LODs when `lods` were replaced (lightmaps); vertex order matches the 4DS (collisions use it) */
+  baseLods?: PartLod[];
   /** 0/1/2 = billboard rotating around that local axis (2 = fully camera-facing), undefined = normal mesh */
   billboardAxis?: number;
   frame: Frame4DS;
@@ -346,6 +379,22 @@ export interface ModelTemplate {
   /** model-space matrix of every named frame (for parenting scene2 objects to scene.4ds frames) */
   frameMatrices: Map<string, THREE.Matrix4>;
   raw: Model4DS;
+  /** free-form flags of later processing (e.g. lightmaps applied) */
+  userData?: Record<string, unknown>;
+  /** three.js material per 4DS material (index = materialId - 1) */
+  materials: THREE.Material[];
+  /** characters: bind-pose geometry of the skinned frame (LOD 0) with skinIndex / skinWeight for animation */
+  skin?: SkinTemplate;
+}
+
+export interface SkinTemplate {
+  frame: Frame4DS;
+  geometry: THREE.BufferGeometry;
+  materials: THREE.Material[];
+  /** number of joints; index boneCount = the skinned frame itself */
+  boneCount: number;
+  /** human skeleton (back1, l_foot…) → the game's character animations fit */
+  human: boolean;
 }
 
 const modelCache = new Map<string, Promise<ModelTemplate | null>>();
@@ -392,6 +441,22 @@ function isHelperFrame(f: Frame4DS): boolean {
   return n.includes("wcol") || n.startsWith("$");
 }
 
+// Characters are stored in the bind pose (T-pose); the game always plays an animation on them.
+// The viewer bakes the first frame of the standing animation into the mesh instead.
+const STAND_ANIM = "anims/stuj.5ds";
+let standAnim: Promise<Anim5DS | null> | null = null;
+function loadStandAnim(): Promise<Anim5DS | null> {
+  return (standAnim ??= fetchGameFile(STAND_ANIM).then((buf) => {
+    if (!buf) return null;
+    try {
+      return parse5DS(buf);
+    } catch (e) {
+      console.warn(`${STAND_ANIM}:`, e);
+      return null;
+    }
+  }));
+}
+
 export function loadModel(path: string): Promise<ModelTemplate | null> {
   const key = path.toLowerCase();
   let p = modelCache.get(key);
@@ -411,6 +476,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
         return null;
       }
       const materials = await Promise.all(raw.materials.map(buildMaterial));
+      const pose = raw.frames.some((f) => f.skin) ? await loadStandAnim() : null;
       // Faces without a material are invisible in the game (collision walls, helper quads) → not rendered.
       const materialOf = (fg: { materialId: number }) => (fg.materialId > 0 ? materials[fg.materialId - 1] : undefined);
 
@@ -433,7 +499,12 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
         if (!lods) {
           const source = raw.frames[sourceIndex - 1];
           lods = [];
-          for (const [i, lod] of (source?.lods ?? []).entries()) {
+          for (const [i, sourceLod] of (source?.lods ?? []).entries()) {
+            let lod = sourceLod;
+            if (pose && source.skin) {
+              const posed = poseVertices(raw, source, i, pose, 0);
+              if (posed) lod = { ...sourceLod, vertices: posed };
+            }
             const geometry = perf.time("geometrie (three.js)", () => buildGeometry(lod, (fg) => !!materialOf(fg)));
             if (!geometry) continue;
             const isLast = i === source.lods!.length - 1;
@@ -465,7 +536,25 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           break; // first glow of a lens is the main halo
         }
       }
-      return { name: key, parts, glows, frameMatrices, raw };
+      let skin: SkinTemplate | undefined;
+      const skinFrame = raw.frames.find((f) => f.skin?.length && f.lods?.length && !isHelperFrame(f));
+      if (skinFrame) {
+        const lod = skinFrame.lods![0];
+        const geometry = buildGeometry(lod, (fg) => !!materialOf(fg));
+        const attrs = geometry && skinAttributes(skinFrame, 0);
+        if (geometry && attrs) {
+          geometry.setAttribute("skinIndex", attrs.index);
+          geometry.setAttribute("skinWeight", attrs.weight);
+          skin = {
+            frame: skinFrame,
+            geometry,
+            materials: lod.faceGroups.map(materialOf).filter((m): m is THREE.Material => !!m),
+            boneCount: skinFrame.skin![0].bones.length,
+            human: ["back1", "l_foot", "r_foot"].every((n) => raw.frames.some((f) => f.type === FrameType.Joint && f.name.toLowerCase() === n)),
+          };
+        }
+      }
+      return { name: key, parts, glows, frameMatrices, raw, materials, skin };
     })();
     modelCache.set(key, p);
   }

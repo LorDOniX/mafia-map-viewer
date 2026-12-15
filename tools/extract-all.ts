@@ -22,6 +22,7 @@ function findArchive(name: string): string | null {
 const plan: [string, string][] = [
   ["A1.dta", "missions"],
   ["A2.dta", "models"],
+  ["A4.dta", "character animations (anims)"],
   ["A6.dta", "textures (maps)"],
 ];
 for (const [file, what] of plan) {

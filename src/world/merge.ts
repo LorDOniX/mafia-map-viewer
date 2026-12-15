@@ -28,11 +28,20 @@ export class MergedChunk {
   private readonly fullIndex: Uint32Array;
   private hiddenKey = "";
 
-  constructor(material: THREE.Material, positions: Float32Array, normals: Float32Array, uvs: Float32Array, index: Uint32Array, ranges: Range[]) {
+  constructor(
+    material: THREE.Material,
+    positions: Float32Array,
+    normals: Float32Array,
+    uvs: Float32Array,
+    index: Uint32Array,
+    ranges: Range[],
+    extra: Record<string, { array: Float32Array; size: number }> = {},
+  ) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     g.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
     g.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    for (const [name, a] of Object.entries(extra)) g.setAttribute(name, new THREE.BufferAttribute(a.array, a.size));
     g.setIndex(new THREE.BufferAttribute(index.slice(), 1));
     g.computeBoundingSphere();
     g.computeBoundingBox();
@@ -84,7 +93,13 @@ interface Bucket {
 
 /** Can this batch be merged? */
 export function isMergeable(b: PartBatch): boolean {
-  return !b.multiLod && b.part.billboardAxis === undefined && b.placements.length <= MERGE_MAX_INSTANCES;
+  // blended (transparent) parts stay separate objects so three.js can sort them back to front
+  return (
+    !b.multiLod &&
+    b.part.billboardAxis === undefined &&
+    b.placements.length <= MERGE_MAX_INSTANCES &&
+    !b.part.lods[0].materials.some((m) => m.transparent && !m.depthWrite)
+  );
 }
 
 /**
@@ -127,6 +142,10 @@ export function mergeBatches(batches: PartBatch[], layer: THREE.Group): MergedCh
     const positions: number[] = [];
     const normals: number[] = [];
     const uvs: number[] = [];
+    // lightmapped geometry carries a second uv set (lightmap atlas) or vertex colours; materials are per kind
+    const first = bucket.items[0].geometry;
+    const extraNames = ["uv1", "color"].filter((n) => first.getAttribute(n));
+    const extra: Record<string, number[]> = Object.fromEntries(extraNames.map((n) => [n, []]));
     const index = new Uint32Array(bucket.indexCount);
     const ranges: Range[] = [];
     let io = 0;
@@ -153,12 +172,27 @@ export function mergeBatches(batches: PartBatch[], layer: THREE.Group): MergedCh
           v.fromBufferAttribute(N, src).applyMatrix3(nm).normalize();
           normals.push(v.x, v.y, v.z);
           uvs.push(U.getX(src), U.getY(src));
+          for (const n of extraNames) {
+            const A = it.geometry.getAttribute(n);
+            const out = extra[n];
+            if (!A) out.push(...(n === "color" ? [1, 1, 1] : [0, 0]));
+            else if (A.itemSize === 3) out.push(A.getX(src), A.getY(src), A.getZ(src));
+            else out.push(A.getX(src), A.getY(src));
+          }
         }
         index[io++] = dst;
       }
       ranges.push({ start, count: io - start, batch: it.batch, instance: it.instance });
     }
-    const chunk = new MergedChunk(bucket.material, new Float32Array(positions), new Float32Array(normals), new Float32Array(uvs), index, ranges);
+    const chunk = new MergedChunk(
+      bucket.material,
+      new Float32Array(positions),
+      new Float32Array(normals),
+      new Float32Array(uvs),
+      index,
+      ranges,
+      Object.fromEntries(extraNames.map((n) => [n, { array: new Float32Array(extra[n]), size: n === "color" ? 3 : 2 }])),
+    );
     layer.add(chunk.mesh);
     chunks.push(chunk);
   }

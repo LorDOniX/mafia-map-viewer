@@ -62,6 +62,24 @@ export interface FaceGroup {
   materialId: number; // 1-based, 0 = none
 }
 
+/** Skinning data of one LOD of a SingleMesh / SingleMorph frame (format v29). */
+export interface SkinLod {
+  /** vertices at the end of the buffer that stay on the skin frame itself (weight 1.0) */
+  rootVertices: number;
+  bones: SkinBone[];
+}
+
+export interface SkinBone {
+  /** mesh space → bone space (inverse bind), 16 floats as stored (D3D row-vector layout = three.js column-major) */
+  inverseBind: Float32Array;
+  /** vertices fully bound to this bone (come first in its block) */
+  fullVertices: number;
+  /** weight of each following partially bound vertex; the rest (1 - w) goes to parentId */
+  weights: Float32Array;
+  /** 1-based parent bone index, 0 = the skin frame itself */
+  parentId: number;
+}
+
 export interface Lod {
   distance: number;
   /** interleaved per-vertex: px py pz nx ny nz u v */
@@ -86,6 +104,10 @@ export interface Frame4DS {
   instanceId?: number;
   lods?: Lod[];
   billboardAxis?: number;
+  /** SingleMesh / SingleMorph skinning, one entry per LOD */
+  skin?: SkinLod[];
+  /** Joint frames: index of the bone in the skin's bone list */
+  boneId?: number;
   /** lens flare / glow sprites (visual type Lens) */
   glows?: { position: number; materialId: number }[];
   dummyBox?: [number, number, number, number, number, number];
@@ -124,7 +146,8 @@ function readMaterial(r: BinaryReader): Material4DS {
   }
   if (!hasTex) r.skip(1);
   if (flags & MtlFlag.OpacityTexAnim || flags & MtlFlag.DiffuseTexAnim) {
-    m.animFrames = r.u32();
+    // low byte = frame count; the next byte carries flags (0x114 = 20 frames for 2vlny00…19)
+    m.animFrames = r.u32() & 0xff;
     r.skip(2);
     m.animDelay = r.u32();
     r.skip(8);
@@ -153,16 +176,24 @@ function readObject(r: BinaryReader, f: Frame4DS): void {
   }
 }
 
-function skipSingleMesh(r: BinaryReader, numLods: number): void {
+function readSingleMesh(r: BinaryReader, numLods: number): SkinLod[] {
+  const lods: SkinLod[] = [];
   for (let l = 0; l < numLods; l++) {
     const numBones = r.u8();
-    r.skip(4 + 24);
+    const rootVertices = r.u32();
+    r.skip(24); // bbox
+    const bones: SkinBone[] = [];
     for (let b = 0; b < numBones; b++) {
-      r.skip(64 + 4);
+      const inverseBind = r.f32array(16);
+      const fullVertices = r.u32();
       const weighted = r.u32();
-      r.skip(4 + 24 + weighted * 4);
+      const parentId = r.u32();
+      r.skip(24); // bbox
+      bones.push({ inverseBind, fullVertices, weights: r.f32array(weighted), parentId });
     }
+    lods.push({ rootVertices, bones });
   }
+  return lods;
 }
 
 function skipMorph(r: BinaryReader): void {
@@ -214,11 +245,11 @@ function readFrame(r: BinaryReader, index: number): Frame4DS {
           break;
         case VisualType.SingleMesh:
           readObject(r, f);
-          skipSingleMesh(r, f.lods!.length);
+          f.skin = readSingleMesh(r, f.lods!.length);
           break;
         case VisualType.SingleMorph:
           readObject(r, f);
-          skipSingleMesh(r, f.lods!.length);
+          f.skin = readSingleMesh(r, f.lods!.length);
           skipMorph(r);
           break;
         case VisualType.Billboard:
@@ -281,7 +312,8 @@ function readFrame(r: BinaryReader, index: number): Frame4DS {
       break;
     }
     case FrameType.Joint:
-      r.skip(64 + 4);
+      r.skip(64);
+      f.boneId = r.u32();
       break;
     case FrameType.Occluder: {
       const nv = r.u32();

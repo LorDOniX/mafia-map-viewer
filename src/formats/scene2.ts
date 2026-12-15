@@ -11,6 +11,7 @@ export const ObjectType = {
   Camera: 3,
   Sound: 4,
   Model: 9,
+  SoundSector: 14,
   Occluder: 12,
   Sector: 0x99,
   Lightmap: 0x9a,
@@ -40,6 +41,12 @@ export interface SceneObject {
   scale?: Vec3;
   worldPosition?: Vec3;
   hidden?: boolean;
+  /** raw lightmap data (chunk 0x40a0), see lightmap.ts */
+  lightmap?: Uint8Array;
+  /** sound source (chunk 0x4060) */
+  sound?: SceneSound;
+  /** closed volume of a "sound sector" object (type 14, chunk 0xb151): points in object space */
+  volumePoints?: Float32Array;
   light?: {
     type: number;
     color: Vec3;
@@ -48,6 +55,26 @@ export interface SceneObject {
     far: number;
     angle: number;
   };
+}
+
+export const SoundKind = { Point: 1, Cone: 2, Ambient: 3 } as const;
+
+export interface SceneSound {
+  /** file in sounds/ */
+  file: string;
+  /** SoundKind: 1 point, 2 directional cone, 3 ambient (non-positional, inside `sector`) */
+  kind: number;
+  volume: number;
+  /** cone inner / outer angle (radians, full angle), used by kind 2 */
+  cone: [number, number];
+  /** full volume up to [0], silent beyond [1] (metres); [2], [3] unknown fall-off factors */
+  radius: [number, number, number, number];
+  loop: boolean;
+  /** chunk 0x4067 – present on everything that plays without a script */
+  autoplay: boolean;
+  pitch: number;
+  /** "sound sector" volume (scene2 object of type 14) the sound is limited to */
+  sector?: string;
 }
 
 export interface Scene2 {
@@ -111,12 +138,57 @@ function readObject(r: BinaryReader, c: Chunk): SceneObject {
       case 0x4033:
         o.hidden = true;
         break;
+      case 0x40a0:
+        o.lightmap = r.bytes.slice(p.start, p.end);
+        break;
       case 0x4020: {
         // parent: nested object chunk containing the name
         for (const pp of chunks(r, p.start, p.end)) {
           r.pos = pp.start;
           if (pp.id === 0x0010) o.parent = r.strz();
         }
+        break;
+      }
+      case 0x4060: {
+        const snd: SceneSound = { file: "", kind: 1, volume: 1, cone: [0, 0], radius: [1, 10, 0, 0], loop: false, autoplay: false, pitch: 1 };
+        for (const sp of chunks(r, p.start, p.end)) {
+          r.pos = sp.start;
+          switch (sp.id) {
+            case 0x0010:
+              snd.file = r.strz().toLowerCase();
+              break;
+            case 0x4061:
+              snd.kind = r.u32();
+              break;
+            case 0x4062:
+              snd.volume = r.f32();
+              break;
+            case 0x4064:
+              snd.cone = [r.f32(), r.f32()];
+              break;
+            case 0x4068:
+              snd.radius = [r.f32(), r.f32(), r.f32(), r.f32()];
+              break;
+            case 0x4066:
+              snd.loop = true;
+              break;
+            case 0x4067:
+              snd.autoplay = true;
+              break;
+            case 0xb800:
+              snd.pitch = r.f32();
+              break;
+            case 0xb201:
+              snd.sector = r.strz();
+              break;
+          }
+        }
+        o.sound = snd;
+        break;
+      }
+      case 0xb151: {
+        const n = r.u32();
+        if (n > 0 && n < 4096 && p.start + 4 + n * 12 <= p.end) o.volumePoints = r.f32array(n * 3);
         break;
       }
       case 0x4040: {
@@ -188,6 +260,10 @@ export function parseScene2(buffer: ArrayBuffer): Scene2 {
           if (existing) {
             existing.specialType = o.specialType;
             existing.specialData = o.specialData;
+          } else if (o.name) {
+            // special data for a frame of scene.4ds (doors, railway gates …) – keep it as its own entry
+            scene.objects.push(o);
+            byName.set(o.name, o);
           }
           break;
         }

@@ -55,3 +55,5 @@ button.wide { width: 100%; margin: 4px 0 6px; }
 button.on { background: #5a4a1e; border-color: #e8c37a; color: #ffd98a; }
 #walkHint { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(20,20,24,0.8); border: 1px solid #444;
   border-radius: 6px; padding: 5px 12px; font-size: 12px; color: #ddd; pointer-events: none; }
+#panel .tod { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 2px 0 8px; font-size: 13px; }
+#panel .tod button { margin-left: auto; padding: 2px 8px; font-size: 12px; }

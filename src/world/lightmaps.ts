@@ -1,0 +1,244 @@
+// Precomputed lighting of the city/terrain (scene.4ds frames): the game's lightmaps from scene2.bin.
+// Bitmap lightmaps of a whole mission are packed into a few atlas textures; every lightmapped part gets its own
+// geometry (lightmap vertices can split 4DS vertices) with a second uv set, and unlit materials that multiply
+// the diffuse texture with the lightmap – like the game, which does not light these surfaces dynamically.
+import * as THREE from "three";
+import { parseLightmap, type BitmapLightmapLod } from "../formats/lightmap.ts";
+import type { Scene2 } from "../formats/scene2.ts";
+import type { Lod } from "../formats/fourds.ts";
+import { followAnimation, type ModelTemplate, type PartLod } from "./assets.ts";
+
+const PAGE = 2048;
+const STORAGE_KEY = "useLightmaps";
+export const lightmapsEnabled = () => localStorage.getItem(STORAGE_KEY) !== "0";
+export const setLightmapsEnabled = (on: boolean) => localStorage.setItem(STORAGE_KEY, on ? "1" : "0");
+const PAD = 1;
+/** the game modulates 2× (lightmap 0.5 = unchanged texture) */
+export const LIGHTMAP_SCALE = 2;
+
+const srgbToLinear = (c: number) => (c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4));
+
+interface Placed {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** shelf packer over fixed-size pages */
+class Atlas {
+  pages: Uint8Array[] = [];
+  private shelf = { page: -1, x: 0, y: 0, h: 0 };
+
+  place(w: number, h: number): Placed {
+    const W = w + 2 * PAD;
+    const H = h + 2 * PAD;
+    const s = this.shelf;
+    if (s.page < 0 || s.x + W > PAGE) {
+      s.y += s.h;
+      s.x = 0;
+      s.h = 0;
+    }
+    if (s.page < 0 || s.y + H > PAGE) {
+      this.pages.push(new Uint8Array(PAGE * PAGE * 4));
+      s.page = this.pages.length - 1;
+      s.x = s.y = s.h = 0;
+    }
+    const p = { page: s.page, x: s.x + PAD, y: s.y + PAD, w, h };
+    s.x += W;
+    s.h = Math.max(s.h, H);
+    return p;
+  }
+
+  /** copy RGB pixels with a replicated 1 px border */
+  write(p: Placed, rgb: Uint8Array) {
+    const page = this.pages[p.page];
+    for (let y = -PAD; y < p.h + PAD; y++) {
+      const sy = Math.min(Math.max(y, 0), p.h - 1);
+      for (let x = -PAD; x < p.w + PAD; x++) {
+        const sx = Math.min(Math.max(x, 0), p.w - 1);
+        const si = (sy * p.w + sx) * 3;
+        const di = ((p.y + y) * PAGE + p.x + x) * 4;
+        page[di] = rgb[si];
+        page[di + 1] = rgb[si + 1];
+        page[di + 2] = rgb[si + 2];
+        page[di + 3] = 255;
+      }
+    }
+  }
+}
+
+const basicCache = new Map<string, THREE.MeshBasicMaterial>();
+function unlitCopy(src: THREE.Material, lightMap: THREE.Texture | null, vertexColors: boolean): THREE.Material {
+  const key = `${src.uuid}|${lightMap?.uuid ?? ""}|${vertexColors}`;
+  let m = basicCache.get(key);
+  if (m) return m;
+  const l = src as THREE.MeshLambertMaterial;
+  if (!l.isMeshLambertMaterial) return src;
+  if (l.blending === THREE.AdditiveBlending) return src; // glows stay as they are
+  m = new THREE.MeshBasicMaterial({
+    map: l.map,
+    alphaMap: l.alphaMap,
+    color: l.color.clone().multiplyScalar(vertexColors ? LIGHTMAP_SCALE : 1),
+    transparent: l.transparent,
+    opacity: l.opacity,
+    alphaTest: l.alphaTest,
+    side: l.side,
+    depthWrite: l.depthWrite,
+    envMap: l.envMap,
+    reflectivity: l.reflectivity,
+    combine: l.combine,
+    lightMap,
+    lightMapIntensity: LIGHTMAP_SCALE,
+    vertexColors,
+  });
+  m.name = `${l.name} (lightmap)`;
+  m.userData = { ...l.userData, lightmapped: true };
+  followAnimation(l, m);
+  basicCache.set(key, m);
+  return m;
+}
+
+function bitmapLodGeometry(lod: Lod, lm: BitmapLightmapLod, placed: Placed[]): THREE.BufferGeometry {
+  const n = lm.sourceVertex.length;
+  const pos = new Float32Array(n * 3);
+  const nor = new Float32Array(n * 3);
+  const uv = new Float32Array(n * 2);
+  const uv1 = new Float32Array(n * 2);
+  const v = lod.vertices;
+  for (let i = 0; i < n; i++) {
+    const s = lm.sourceVertex[i] * 8;
+    pos.set([v[s], v[s + 1], v[s + 2]], i * 3);
+    nor.set([v[s + 3], v[s + 4], v[s + 5]], i * 3);
+    uv.set([v[s + 6], v[s + 7]], i * 2);
+    const p = placed[lm.bitmap[i]];
+    const u = THREE.MathUtils.clamp(lm.uv[i * 2], 0, 1);
+    const w = THREE.MathUtils.clamp(lm.uv[i * 2 + 1], 0, 1);
+    uv1[i * 2] = (p.x + u * p.w) / PAGE;
+    uv1[i * 2 + 1] = (p.y + w * p.h) / PAGE;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  g.setAttribute("uv1", new THREE.BufferAttribute(uv1, 2));
+  g.setIndex(new THREE.BufferAttribute(lm.indices, 1));
+  return g;
+}
+
+/**
+ * Replace the LODs of lightmapped scene.4ds parts with lightmapped versions (in place, once per template).
+ * Returns the number of lightmapped parts.
+ */
+export function applyLightmaps(tpl: ModelTemplate, scene2: Scene2): number {
+  if (tpl.userData?.lightmapped !== undefined) return tpl.userData.lightmapped as number;
+  const byName = new Map(tpl.parts.map((p) => [p.name, p]));
+  const atlas = new Atlas();
+  const jobs: { part: (typeof tpl.parts)[number]; build: (pages: THREE.Texture[]) => PartLod[] }[] = [];
+
+  for (const o of scene2.objects) {
+    if (!o.lightmap) continue;
+    const part = byName.get(o.name);
+    if (!part || part.billboardAxis !== undefined) continue;
+    const frame = part.frame;
+    const source = frame.instanceId ? tpl.raw.frames[frame.instanceId - 1] : frame;
+    if (!source?.lods?.length) continue;
+    let lm;
+    try {
+      lm = parseLightmap(o.lightmap);
+    } catch (e) {
+      console.warn(`lightmap ${o.name}:`, e);
+      continue;
+    }
+    if (!lm) continue;
+    const srcLods = source.lods;
+    const materialsOf = (lod: Lod) => lod.faceGroups.map((fg) => (fg.materialId > 0 ? tpl.materials[fg.materialId - 1] : undefined));
+
+    if (lm.type === "vertex") {
+      const lmLods = lm.lods;
+      jobs.push({
+        part,
+        build: () =>
+          part.lods.map((old, i) => {
+            const c = lmLods[i]?.colors;
+            const lod = srcLods[i];
+            if (!c || !lod || c.length !== lod.vertexCount * 4) return old;
+            const g = old.geometry.clone();
+            const col = new Float32Array(lod.vertexCount * 3);
+            for (let k = 0; k < lod.vertexCount; k++) {
+              // sRGB-ish bytes → linear, like texture colours
+              col[k * 3] = srgbToLinear(c[k * 4] / 255);
+              col[k * 3 + 1] = srgbToLinear(c[k * 4 + 1] / 255);
+              col[k * 3 + 2] = srgbToLinear(c[k * 4 + 2] / 255);
+            }
+            g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+            return { ...old, geometry: g, materials: old.materials.map((m) => unlitCopy(m, null, true)) };
+          }),
+      });
+      continue;
+    }
+
+    // bitmap lightmaps: place every bitmap into the atlas now, build geometry once the pages exist
+    // all bitmaps of one LOD must share an atlas page (one material per page): if the page fills up
+    // in the middle, place the whole LOD again on the fresh page
+    const placedPerLod = lm.lods.map((l) => {
+      let placed = l.bitmaps.map((b) => atlas.place(b.width, b.height));
+      if (placed.some((p) => p.page !== placed[0].page)) placed = l.bitmaps.map((b) => atlas.place(b.width, b.height));
+      placed.forEach((p, k) => atlas.write(p, l.bitmaps[k].pixels));
+      return placed;
+    });
+    const lmLods = lm.lods;
+    jobs.push({
+      part,
+      build: (pages) =>
+        part.lods.map((old, i) => {
+          const l = lmLods[i];
+          const lod = srcLods[i];
+          if (!l || !lod || l.faceGroupFaces.length !== lod.faceGroups.length) return old;
+          const g = bitmapLodGeometry(lod, l, placedPerLod[i]);
+          // groups: only face groups that have a material (same rule as the normal geometry)
+          const mats = materialsOf(lod);
+          const used: THREE.Material[] = [];
+          let start = 0;
+          // all bitmaps of one part live on one page unless the part is huge; use the page of its first bitmap
+          const page = pages[placedPerLod[i][0]?.page ?? 0];
+          l.faceGroupFaces.forEach((faces, k) => {
+            const m = mats[k];
+            if (m && faces > 0) {
+              g.addGroup(start, faces * 3, used.length);
+              used.push(unlitCopy(m, page, false));
+            }
+            start += faces * 3;
+          });
+          g.computeBoundingSphere();
+          g.computeBoundingBox();
+          return { ...old, geometry: g, materials: used };
+        }),
+    });
+  }
+
+  const pages = atlas.pages.map((data) => {
+    const t = new THREE.DataTexture(data, PAGE, PAGE, THREE.RGBAFormat);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.channel = 1;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearFilter;
+    t.generateMipmaps = false;
+    t.needsUpdate = true;
+    return t;
+  });
+  for (const j of jobs) {
+    j.part.baseLods ??= j.part.lods;
+    j.part.lods = j.build(pages);
+  }
+  tpl.userData = { ...(tpl.userData ?? {}), lightmapped: jobs.length };
+  return jobs.length;
+}
+
+/** back to dynamically lit LODs */
+export function removeLightmaps(tpl: ModelTemplate) {
+  if (tpl.userData?.lightmapped === undefined) return;
+  for (const p of tpl.parts) if (p.baseLods) p.lods = p.baseLods;
+  delete tpl.userData.lightmapped;
+}

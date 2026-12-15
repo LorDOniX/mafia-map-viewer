@@ -3,12 +3,17 @@ import { FlyControls } from "./controls/fly.ts";
 import { Walker } from "./controls/walk.ts";
 import { CollisionWorld } from "./world/collision.ts";
 import { loadMission, type LoadedMission } from "./world/mission.ts";
+import { MissionSounds } from "./world/sounds.ts";
+import { Transit } from "./world/transit.ts";
+import { Doors } from "./world/doors.ts";
 import { stats as assetStats, updateAnimatedTextures, setTextureSupport } from "./world/assets.ts";
 import { Inspector } from "./ui/inspector.ts";
 import { LightPool } from "./world/lightpool.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { DebugLayers, DEBUG_LAYERS } from "./world/debugLayers.ts";
 import { AmbientLife } from "./world/ambient.ts";
+import { lightmapsEnabled, setLightmapsEnabled } from "./world/lightmaps.ts";
+import { spawnScenePeople, type Character } from "./world/characters.ts";
 import { perf } from "./world/perf.ts";
 import { compareMissions, diffPins, DIFF_COLORS, type DiffEntry, type DiffKind } from "./world/compare.ts";
 import { MissionSearch, CATEGORIES, type SearchItem } from "./ui/search.ts";
@@ -209,11 +214,13 @@ for (const [id, label] of DEBUG_LAYERS) {
 
 // ---------- ambient life (pedestrians + traffic snapshot) ----------
 let ambient: AmbientLife | null = null;
+let scenePeople: Character[] = [];
 const ambientStatus = $("ambientStatus");
 const describeAmbient = () => {
   if (!ambient) return "";
   const { pedestrians, cars } = ambient.defs;
-  return `Mise má ${pedestrians.length} typů chodců a ${cars.length} typů aut.`;
+  const trams = transit?.count ? ` Po kolejích jezdí ${transit.count} tramvají a vlaků nadzemky.` : "";
+  return `Mise má ${pedestrians.length} typů chodců a ${cars.length} typů aut.${trams}`;
 };
 $("ambientSpawn").addEventListener("click", async () => {
   if (!ambient || !current) return;
@@ -373,6 +380,12 @@ for (const id of layerIds) {
     if (current) current.layers[id].visible = (e.target as HTMLInputElement).checked;
   });
 }
+const lightmapsInput = $<HTMLInputElement>("useLightmaps");
+lightmapsInput.checked = lightmapsEnabled();
+lightmapsInput.addEventListener("change", () => {
+  setLightmapsEnabled(lightmapsInput.checked);
+  if (current) void open(current.name); // geometry and materials are built at load time
+});
 $<HTMLInputElement>("wire").addEventListener("change", (e) => {
   const on = (e.target as HTMLInputElement).checked;
   current?.root.traverse((o) => {
@@ -382,8 +395,64 @@ $<HTMLInputElement>("wire").addEventListener("change", (e) => {
   });
 });
 
-async function open(name: string) {
+// --- ambient sounds ---
+const audioListener = new THREE.AudioListener();
+camera.add(audioListener);
+let sounds: MissionSounds | null = null;
+let transit: Transit | null = null;
+let doors: Doors | null = null;
+const viewerLocal = new THREE.Vector3();
+const soundsInput = $<HTMLInputElement>("sounds");
+const soundVol = $<HTMLInputElement>("soundVol");
+const soundInfo = $<HTMLElement>("soundInfo");
+soundsInput.checked = localStorage.getItem("useSounds") === "1";
+soundVol.value = localStorage.getItem("soundVolume") ?? soundVol.value;
+soundsInput.addEventListener("change", () => {
+  localStorage.setItem("useSounds", soundsInput.checked ? "1" : "0");
+  sounds?.setEnabled(soundsInput.checked);
+});
+soundVol.addEventListener("input", () => {
+  localStorage.setItem("soundVolume", soundVol.value);
+  sounds?.setVolume(Number(soundVol.value));
+});
+// browsers start audio only after a user gesture → resume on the first click / key
+for (const ev of ["pointerdown", "keydown"]) {
+  window.addEventListener(ev, () => {
+    if (soundsInput.checked && audioListener.context.state !== "running") void audioListener.context.resume();
+  });
+}
+function soundStatus() {
+  if (!sounds) return "";
+  if (!sounds.count) return "(mise nemá zvuky)";
+  return soundsInput.checked ? `(${sounds.playing} hraje z ${sounds.count})` : `(${sounds.count})`;
+}
+
+/** day ↔ night counterparts (same map, own lights, fog and lightmaps) */
+function counterpart(name: string): string | null {
+  const other = name.endsWith("noc") ? name.slice(0, -3) : name + "noc";
+  return [...missionSelect.options].some((o) => o.value === other) ? other : null;
+}
+const todLabel = $<HTMLElement>("todLabel");
+const dayNightBtn = $<HTMLButtonElement>("dayNight");
+function showTimeOfDay(m: LoadedMission) {
+  const d = m.daylight;
+  todLabel.textContent = d < 0.5 ? "noc" : d < 0.75 ? "šero / zataženo" : "den";
+  todLabel.title = `světlo z mise: ${(d * 100).toFixed(0)} %` + (m.fog ? `, mlha ${(m.fog.nearPct * 100).toFixed(0)}–${(m.fog.farPct * 100).toFixed(0)} % dohledu` : "");
+  const other = counterpart(m.name);
+  dayNightBtn.hidden = !other;
+  if (other) dayNightBtn.textContent = other.endsWith("noc") ? "🌙 přepnout na noc" : "☀ přepnout na den";
+}
+dayNightBtn.addEventListener("click", () => {
+  const other = current && counterpart(current.name);
+  if (!other) return;
+  missionSelect.value = other;
+  void open(other, true);
+});
+
+async function open(name: string, keepCamera = false) {
   stopWalking();
+  const camPos = camera.position.clone();
+  const camDir = camera.getWorldDirection(new THREE.Vector3());
   if (current) {
     scene.remove(current.root);
     skyScene.remove(current.layers.backdrop);
@@ -414,9 +483,14 @@ async function open(name: string) {
     for (const id of layerIds) m.layers[id].visible = $<HTMLInputElement>(`lay-${id}`).checked;
     defaultLights.visible = m.lights.length === 0;
 
+    showTimeOfDay(m);
+
     // place camera
     const center = m.bounds.getCenter(new THREE.Vector3());
-    if (m.startPosition) {
+    if (keepCamera) {
+      camera.position.copy(camPos);
+      controls.lookAt(camPos.clone().add(camDir));
+    } else if (m.startPosition) {
       camera.position.copy(m.startPosition).add(new THREE.Vector3(0, 120, 160));
       controls.lookAt(m.startPosition);
     } else {
@@ -431,8 +505,22 @@ async function open(name: string) {
     debug = new DebugLayers(m);
     clearDiff();
     cmpSelect.replaceChildren(...[...missionSelect.options].filter((o) => o.value !== name).map((o) => new Option(o.text, o.value)));
+    sounds?.dispose();
+    sounds = new MissionSounds(m, audioListener);
+    scene.add(sounds.group);
+    sounds.setVolume(Number(soundVol.value));
+    sounds.setEnabled(soundsInput.checked);
     ambient?.dispose();
     ambient = new AmbientLife(m);
+    doors?.dispose();
+    doors = new Doors(m.doors);
+    m.layers.scene4ds.add(doors.group);
+    doors.onSound = (file, at) => void sounds?.playOneShot(file, m.root.localToWorld(at.clone()));
+    transit?.dispose();
+    transit = new Transit(m);
+    await transit.init(m.vehicles);
+    for (const c of scenePeople) c.dispose();
+    scenePeople = await spawnScenePeople(m.people, m.layers.objects);
     ambientStatus.textContent = describeAmbient();
     for (const el of document.querySelectorAll<HTMLInputElement>("[data-debug]")) if (el.checked) void debug.setVisible(el.dataset.debug as never, true);
     isolated = false;
@@ -503,6 +591,11 @@ renderer.setAnimationLoop((t) => {
   }
   current?.layers.backdrop.position.copy(camera.position); // sky box follows the camera
   updateAnimatedTextures(t);
+  ambient?.update(dt);
+  sounds?.update(dt);
+  transit?.update(dt);
+  if (doors?.count && current) doors.update(dt, current.root.worldToLocal(viewerLocal.copy(camera.position)));
+  for (const c of scenePeople) c.update(dt);
   if (measureFirstFrame) {
     // first frame after loading uploads textures/geometry to the GPU and compiles shaders
     measureFirstFrame = false;
@@ -522,6 +615,7 @@ renderer.setAnimationLoop((t) => {
     const p = camera.position;
     const info = renderer.info.render;
     const mi = current?.info;
+    soundInfo.textContent = soundStatus();
     statsEl.textContent =
       `${fps.toFixed(0)} FPS · ${info.calls} draw calls · ${(info.triangles / 1000).toFixed(0)}k tri\n` +
       `pozice ${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${(-p.z).toFixed(1)} (Mafia souř.)\n` +
@@ -534,4 +628,4 @@ renderer.setAnimationLoop((t) => {
 });
 
 // handy for debugging from the devtools console
-Object.assign(window as unknown as Record<string, unknown>, { viewer: { THREE, scene, camera, controls, renderer, inspector, pickAt, minimap, perf, get walker() { return walker; }, get mission() { return current; } } });
+Object.assign(window as unknown as Record<string, unknown>, { viewer: { THREE, scene, camera, controls, renderer, inspector, pickAt, minimap, perf, get walker() { return walker; }, get mission() { return current; }, get sounds() { return sounds; }, get transit() { return transit; }, get doors() { return doors; } } });

@@ -21,7 +21,7 @@ npm run dev         # otevře http://localhost:5173/#freeride
 
 Ze vstupních dat hry nachystá složku `../viewer-data`, ze které pak prohlížečka čte (nic jiného nepotřebuje):
 
-1. rozbalí potřebné DTA archivy (A1 mise, A2 modely, A6 textury, a8 oficiální patch navrch) do `../extracted`
+1. rozbalí potřebné DTA archivy (A1 mise, A2 modely, A4 animace postav, A6 textury, z A0 jen zvuky použité v misích, a8 oficiální patch navrch) do `../extracted`
 2. sloučí je s volnými soubory hry (`maps/`, `models/`, `missions/` v herní složce mají přednost, stejně jako ve hře – fungují tak i mody); jména malými písmeny, soubory jako hardlinky (nezabírají místo navíc)
 3. upeče textury pro GPU: BMP → BC1/DXT1 s mipmapami (`.btx`, `.ck.btx` pro průhlednou barvu)
 4. zkontroluje závislosti všech misí a zapíše `manifest.json` a `report.txt` (co kde chybí)
@@ -97,7 +97,10 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 - [x] inspektor objektu, minimapa s teleportem, hledání a filtry
 - [x] skrytá data (check.bin, road.bin, tree.klz, sektory, značky), chodci a provoz, porovnání misí
 - [x] prohlížečka modelů + export .glb
-- [ ] animace postav (skinning, `.5ds`), lightmapy, TGA textury, model `tvoda01` (4DS v58)
+- [x] animace postav (skinning, `.5ds`), lightmapy, TGA textury, jezdící auta, den/noc
+- [x] zvuky prostředí (A0.dta, vlastní dekomprese DPCM v `tools/dta.ts`)
+- [x] tramvaje a nadzemka po kolejích (check.bin typ 4/8, zastávky), auta po silniční síti z road.bin, otevírání dveří
+- [ ] model `tvoda01` (4DS v58), závory na přejezdech, hodiny
 
 ## Git
 
