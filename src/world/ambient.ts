@@ -8,6 +8,7 @@ import { fetchGameFile, loadModel, type ModelTemplate } from "./assets.ts";
 import { Character, loadClip, measureGait, type CharacterClip } from "./characters.ts";
 import { parseCheckBin, parseRoadBin, type CheckPoint } from "../formats/navigation.ts";
 import { roadNet, type LaneNet } from "./lanes.ts";
+import { Light, type TrafficSignals } from "./signals.ts";
 import type { LoadedMission } from "./mission.ts";
 
 export interface AmbientDefs {
@@ -98,6 +99,12 @@ export class AmbientLife {
   defs: AmbientDefs;
   private points: CheckPoint[] | null = null;
   private roads: LaneNet | null = null;
+  /** raised drawbridges (mission space) – cars wait in front of them */
+  blockers: THREE.Vector3[] = [];
+  /** mission-space positions that traffic keeps its distance from like from another car (the player's car) */
+  obstacles: THREE.Vector3[] = [];
+  /** traffic lights – cars wait at red (set by main) */
+  signals: TrafficSignals | null = null;
   private loaded = false;
   private mission: LoadedMission;
   private walkers: Walker[] = [];
@@ -309,6 +316,17 @@ export class AmbientLife {
     w.ch.root.rotation.y = w.yaw;
   }
 
+  /** traffic as circles in three.js world space (front and back half of every car) */
+  carCircles(out: { x: number; z: number; r: number }[] = []): { x: number; z: number; r: number }[] {
+    out.length = 0;
+    const p = new THREE.Vector3();
+    for (const car of this.cars) {
+      p.setFromMatrixPosition(car.matrix);
+      for (const k of [-1.1, 1.1]) out.push({ x: p.x + car.dir.x * k, z: -(p.z + car.dir.z * k), r: 1.05 });
+    }
+    return out;
+  }
+
   private addCarModel(tpl: ModelTemplate, cars: Car[]) {
     const parts: CarModel["parts"] = [];
     for (const part of tpl.parts) {
@@ -348,6 +366,31 @@ export class AmbientLife {
         const side = Math.sqrt(Math.max(0, b.lengthSq() - ahead * ahead));
         if (side > 2) continue;
         limit = Math.min(limit, Math.max(0, (ahead - 7) * 1.2));
+      }
+      for (const ob of this.obstacles) {
+        b.subVectors(ob, pos);
+        const ahead = b.dot(car.dir);
+        if (ahead <= 0 || ahead > 18) continue;
+        const side = Math.sqrt(Math.max(0, b.lengthSq() - ahead * ahead));
+        if (side < 2.2) limit = Math.min(limit, Math.max(0, (ahead - 7) * 1.2));
+      }
+      // raised drawbridge ahead
+      for (const bl of this.blockers) {
+        b.subVectors(bl, pos);
+        const ahead = b.dot(car.dir);
+        const d = Math.hypot(b.x, b.z);
+        if (ahead > 0 && d < 60 && d > 22) limit = Math.min(limit, Math.max(0, Math.sqrt(2 * 5 * Math.max(0, d - 30))));
+      }
+      // traffic lights at the end of the lane
+      const gate = net.gate[car.to];
+      if (gate >= 0 && this.signals?.has(gate)) {
+        const p0 = P[car.from], p1 = P[car.to];
+        b.subVectors(p1, p0);
+        const light = this.signals.light(gate, this.signals.group(gate, b));
+        const left = Math.hypot(p1.x - p0.x, p1.z - p0.z) - car.dist;
+        // orange: stop only if there is room to brake
+        const mustStop = light === Light.Red || (light === Light.Orange && left > (car.speed * car.speed) / 12 + 1);
+        if (mustStop && left > 0.5) limit = Math.min(limit, Math.max(0, Math.sqrt(2 * 5 * Math.max(0, left - 1.5)) - 0.3));
       }
       // slow down before sharp bends and turns at crossroads
       if (car.next >= 0) {

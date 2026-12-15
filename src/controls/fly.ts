@@ -54,7 +54,21 @@ export class FlyControls {
     if (!on && this.locked) document.exitPointerLock();
   }
 
+  /** performance.now() of the last mouse look (the car camera waits a moment before swinging back) */
+  lastRotate = 0;
+
+  get angles() {
+    return { yaw: this.yaw, pitch: this.pitch };
+  }
+
+  setAngles(yaw: number, pitch: number) {
+    this.yaw = yaw;
+    this.pitch = THREE.MathUtils.clamp(pitch, -Math.PI / 2 + 0.01, Math.PI / 2 - 0.01);
+    this.apply();
+  }
+
   private rotate(dx: number, dy: number) {
+    this.lastRotate = performance.now();
     this.yaw -= dx * 0.0025;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0025, -Math.PI / 2 + 0.01, Math.PI / 2 - 0.01);
     this.apply();

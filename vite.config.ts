@@ -119,6 +119,17 @@ function gameData(): Plugin {
           });
           return;
         }
+        if (url === "/game-api/music") {
+          // sounds/music/*.ogg (AB.dta) for the music picker
+          const set = new Set<string>();
+          for (const root of ROOTS) {
+            const dir = resolveCaseInsensitive(root, "sounds/music");
+            if (dir) for (const lower of listDir(dir).keys()) if (lower.endsWith(".ogg")) set.add(lower);
+          }
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify([...set].sort()));
+          return;
+        }
         if (url === "/game-api/models") {
           // every .4ds model (loose files win over extracted ones), with its size in bytes
           const models = new Map<string, number>();
@@ -145,8 +156,29 @@ function gameData(): Plugin {
             res.end("not found");
             return;
           }
-          res.setHeader("Content-Type", "application/octet-stream");
+          const size = statSync(file).size;
+          res.setHeader("Content-Type", /\.ogg$/i.test(file) ? "audio/ogg" : /\.wav$/i.test(file) ? "audio/wav" : "application/octet-stream");
           res.setHeader("Cache-Control", "max-age=3600");
+          res.setHeader("Accept-Ranges", "bytes");
+          // byte ranges: <audio> streams music and seeks (loop) with them
+          const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+          if (range && (range[1] || range[2])) {
+            let start = range[1] ? Number(range[1]) : size - Number(range[2]);
+            let end = range[1] && range[2] ? Number(range[2]) : size - 1;
+            start = Math.max(0, start);
+            end = Math.min(end, size - 1);
+            if (start > end) {
+              res.statusCode = 416;
+              res.setHeader("Content-Range", `bytes */${size}`);
+              return res.end();
+            }
+            res.statusCode = 206;
+            res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+            res.setHeader("Content-Length", String(end - start + 1));
+            createReadStream(file, { start, end }).pipe(res);
+            return;
+          }
+          res.setHeader("Content-Length", String(size));
           createReadStream(file).pipe(res);
           return;
         }

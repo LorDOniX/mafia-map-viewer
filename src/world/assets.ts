@@ -368,6 +368,8 @@ export interface ModelPart {
 /** Lens-flare / glow sprite of a model (lamps, car lights). */
 export interface ModelGlow {
   matrix: THREE.Matrix4; // model space
+  /** index of the 4DS frame that owns the glow */
+  frameIndex: number;
   texture: THREE.Texture;
   size: number;
 }
@@ -532,7 +534,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           const src = raw.materials[g.materialId - 1];
           if (!src?.diffuseTexture) continue;
           const tex = await loadTexture(src.diffuseTexture, false);
-          if (tex) glows.push({ matrix: world[f.index - 1], texture: tex, size: 3 * Math.max(0.3, g.position || 1) });
+          if (tex) glows.push({ matrix: world[f.index - 1], frameIndex: f.index, texture: tex, size: 3 * Math.max(0.3, g.position || 1) });
           break; // first glow of a lens is the main halo
         }
       }

@@ -1,3 +1,5 @@
+// Doors: scene2 special objects of type 6 – and drawbridge leaves (type 20, no data), which lift
+// around their frame's Z axis when the bridges are raised (button in the panel).
 // Doors: scene2 special objects of type 6. Almost all are frames of scene.4ds (with their child
 // frames: handles, glass …) – mission.ts keeps those parts out of the static batches and hands them
 // over here. They swing around the frame's own Y axis when the camera comes close.
@@ -12,7 +14,11 @@ export interface DoorDef {
   frame: THREE.Matrix4;
   parts: ModelPart[];
   data: Uint8Array;
+  kind: "door" | "bridge";
 }
+
+const BRIDGE_ANGLE = THREE.MathUtils.degToRad(65);
+const BRIDGE_SPEED = THREE.MathUtils.degToRad(5); // per second
 
 const latin1 = (b: Uint8Array) => Array.from(b, (c) => String.fromCharCode(c)).join("").replace(/\0.*$/s, "");
 
@@ -43,6 +49,9 @@ interface Door {
   center: THREE.Vector3;
   /** door plane normal (frame local z) in mission space */
   normal: THREE.Vector3;
+  bridge: boolean;
+  /** +1 / -1: which way the leaf extends from its hinge (local x) */
+  bridgeSign: number;
 }
 
 const OPEN_DIST = 3; // m from the door centre
@@ -79,6 +88,10 @@ export class Doors {
       if (!pivot.children.length) continue;
       this.group.add(pivot);
       const info = parseDoorData(def.data);
+      const bridge = def.kind === "bridge";
+      // the leaf lies on the +x or -x side of the hinge
+      const localBox = new THREE.Box3();
+      for (const m of pivot.children as THREE.Mesh[]) if (m.geometry.boundingBox) localBox.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrix));
       const hinge = new THREE.Vector3().setFromMatrixPosition(def.frame);
       const door: Door = {
         def,
@@ -89,8 +102,10 @@ export class Doors {
         hinge,
         center: box.isEmpty() ? hinge.clone() : box.getCenter(new THREE.Vector3()),
         normal: new THREE.Vector3(0, 0, 1).transformDirection(def.frame),
+        bridge,
+        bridgeSign: localBox.isEmpty() || localBox.max.x + localBox.min.x >= 0 ? 1 : -1,
       };
-      if (info.startsOpen) door.angle = door.target = info.open1 ? info.angle : -info.angle;
+      if (info.startsOpen && !bridge) door.angle = door.target = info.open1 ? info.angle : -info.angle;
       this.place(door);
       this.doors.push(door);
     }
@@ -99,9 +114,25 @@ export class Doors {
   get count() {
     return this.doors.length;
   }
+  get bridgeCount() {
+    return this.doors.filter((d) => d.bridge).length;
+  }
+  get bridgesRaised() {
+    return this.doors.some((d) => d.bridge && d.target !== 0);
+  }
+
+  /** centres of the drawbridge leaves that are not fully down (mission space) */
+  raisedBridges(): THREE.Vector3[] {
+    return this.doors.filter((d) => d.bridge && (d.angle !== 0 || d.target !== 0)).map((d) => d.center);
+  }
+
+  /** raise / lower all drawbridges */
+  setBridges(raise: boolean) {
+    for (const d of this.doors) if (d.bridge) d.target = raise ? d.bridgeSign * BRIDGE_ANGLE : 0;
+  }
 
   private place(d: Door) {
-    d.pivot.matrix.copy(d.def.frame).multiply(new THREE.Matrix4().makeRotationY(d.angle));
+    d.pivot.matrix.copy(d.def.frame).multiply(d.bridge ? new THREE.Matrix4().makeRotationZ(d.angle) : new THREE.Matrix4().makeRotationY(d.angle));
     d.pivot.matrixWorldNeedsUpdate = true;
   }
 
@@ -133,13 +164,13 @@ export class Doors {
   update(dt: number, viewer: THREE.Vector3) {
     dt = Math.min(dt, 0.1);
     for (const d of this.doors) {
-      if (this.auto) {
+      if (this.auto && !d.bridge) {
         const dist = d.center.distanceTo(viewer);
         if (d.target === 0 && dist < OPEN_DIST && !d.info.locked) this.setOpen(d, true, viewer);
         else if (d.target !== 0 && dist > CLOSE_DIST && !d.info.startsOpen) this.setOpen(d, false, viewer);
       }
       if (d.angle === d.target) continue;
-      const speed = d.target === 0 ? d.info.closeSpeed : d.info.openSpeed;
+      const speed = d.bridge ? BRIDGE_SPEED : d.target === 0 ? d.info.closeSpeed : d.info.openSpeed;
       const step = speed * dt;
       d.angle = Math.abs(d.target - d.angle) <= step ? d.target : d.angle + Math.sign(d.target - d.angle) * step;
       this.place(d);

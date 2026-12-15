@@ -21,7 +21,7 @@ npm run dev         # otevře http://localhost:5173/#freeride
 
 Ze vstupních dat hry nachystá složku `../viewer-data`, ze které pak prohlížečka čte (nic jiného nepotřebuje):
 
-1. rozbalí potřebné DTA archivy (A1 mise, A2 modely, A4 animace postav, A6 textury, z A0 jen zvuky použité v misích, a8 oficiální patch navrch) do `../extracted`
+1. rozbalí potřebné DTA archivy (A1 mise, A2 modely, A4 animace postav, A6 textury, z A0 jen zvuky použité v misích, z AB hudbu, a8 oficiální patch navrch) do `../extracted`
 2. sloučí je s volnými soubory hry (`maps/`, `models/`, `missions/` v herní složce mají přednost, stejně jako ve hře – fungují tak i mody); jména malými písmeny, soubory jako hardlinky (nezabírají místo navíc)
 3. upeče textury pro GPU: BMP → BC1/DXT1 s mipmapami (`.btx`, `.ck.btx` pro průhlednou barvu)
 4. zkontroluje závislosti všech misí a zapíše `manifest.json` a `report.txt` (co kde chybí)
@@ -48,6 +48,8 @@ Držet myš = rozhlížení · WASD = pohyb · Q/E = dolů/nahoru · Shift = ryc
 Misi lze zvolit vlevo nahoře nebo v URL (`#mise08-mesto`). V konzoli je k dispozici `viewer` (scene, camera, mission).
 
 **Chůze:** tlačítko „Chodit po mapě“ nebo F – spadneš z místa kamery na zem a chodíš (WASD, Shift běh, mezerník skok, myš rozhlížení). Kolize jsou herní data z `tree.klz` (zem, zdi, boxy budov, sloupy), takže nejde projít zdí ani propadnout pod zem; F vrátí létání.
+
+**Auto:** tlačítko „Řídit auto“ nebo V – auto (vybrané z provozu mise) se objeví před tebou, nebo na zemi pod kamerou. W plyn, S brzda a couvání, A/D zatáčení, mezerník ruční brzda, R zpět na kola; kamera jede za autem, myší se dá rozhlédnout. V vystoupí, auto zůstane stát a do 10 m se do něj dá znovu nastoupit.
 
 Klik (nebo I při zamčené myši) = info o objektu (model, pozice, LOD, materiál; tlačítka Přiletět / Najít stejné / Otevřít model) · M = velká minimapa, klik do ní = teleport · Esc = zavřít.
 
@@ -100,7 +102,10 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 - [x] animace postav (skinning, `.5ds`), lightmapy, TGA textury, jezdící auta, den/noc
 - [x] zvuky prostředí (A0.dta, vlastní dekomprese DPCM v `tools/dta.ts`)
 - [x] tramvaje a nadzemka po kolejích (check.bin typ 4/8, zastávky), auta po silniční síti z road.bin, otevírání dveří
-- [ ] model `tvoda01` (4DS v58), závory na přejezdech, hodiny
+- [x] semafory (road.bin) a zvedací mosty, hudba podle čtvrti (AB.dta, zóny `city_music_*`, jinde skladba ze skriptu mise)
+- [x] řiditelné auto (V): auta z provozu mise, jednoduchá fyzika na kolizích z tree.klz, provoz před ním zastaví
+- [x] skripty misí v inspektoru (zvýrazněné, jména objektů jsou odkazy, hledání i v textu skriptů)
+- [x] déšť z mise (scene2 chunk 0xaef0 + přístřešky 0xaef1, mise09-*), dá se zapnout i jinde; model `tvoda01` (jediný 4DS v58 ve hře), rozbitý `9dixie2.4DS` ve složce hry se nahradí originálem z A2
 
 ## Git
 

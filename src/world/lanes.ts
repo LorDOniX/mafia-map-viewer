@@ -12,13 +12,15 @@ export interface LaneNet {
   stop: boolean[];
   /** speed limit in m/s, if the data has one */
   speed: number[];
+  /** crossroad (road.bin index) the lane ends at, -1 inside a lane – where cars wait at red */
+  gate: number[];
 }
 
 const LANE_OFFSET = 2.2; // m right of the road centre line
 const JUNCTION_TRIM = 6; // m – lanes end before the crossroad centre, turns cut across it
 
 export function railNet(pts: CheckPoint[]): LaneNet {
-  const net: LaneNet = { pos: [], next: [], stop: [], speed: [] };
+  const net: LaneNet = { pos: [], next: [], stop: [], speed: [], gate: [] };
   const index = new Map<number, number>();
   const isRail = (p?: CheckPoint) => !!p && ((p.type & 0xff) === 4 || (p.type & 0xff) === 8);
   pts.forEach((p, i) => {
@@ -27,6 +29,7 @@ export function railNet(pts: CheckPoint[]): LaneNet {
     net.pos.push(new THREE.Vector3(...p.position));
     net.stop.push((p.type & 0xff) === 8);
     net.speed.push(0);
+    net.gate.push(-1);
     net.next.push([]);
   });
   pts.forEach((p, i) => {
@@ -80,7 +83,7 @@ export function roadNet(road: RoadData): LaneNet {
   }
 
   // 3. two directed lanes per chain, offset to the right
-  const net: LaneNet = { pos: [], next: [], stop: [], speed: [] };
+  const net: LaneNet = { pos: [], next: [], stop: [], speed: [], gate: [] };
   interface Lane {
     from: number; // crossroad
     to: number;
@@ -116,6 +119,7 @@ export function roadNet(road: RoadData): LaneNet {
       net.next.push(k + 1 < n ? [first + k + 1] : []);
       net.stop.push(false);
       net.speed.push(speed);
+      net.gate.push(k === n - 1 ? to : -1);
     }
     lanes.push({ from, to, first, last: first + n - 1, chain });
   };

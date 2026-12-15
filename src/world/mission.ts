@@ -5,6 +5,7 @@ import { fetchGameFile, loadModel, frameLocalMatrix, type ModelTemplate, type Mo
 import { PartBatch, type PlacementInfo } from "./batches.ts";
 import { MergedChunk, isMergeable, mergeBatches } from "./merge.ts";
 import type { DoorDef } from "./doors.ts";
+import { signalColor } from "./signals.ts";
 import { parseScene2, parseCacheBin, ObjectType, LightType, type Scene2, type SceneObject, type CacheObject } from "../formats/scene2.ts";
 
 export type LayerId = "backdrop" | "scene4ds" | "objects" | "cache";
@@ -44,10 +45,14 @@ export interface LoadedMission {
   chunks: MergedChunk[];
   /** characters placed in scene2 (rendered animated by main, not batched) */
   people: { tpl: ModelTemplate; placement: PlacementInfo }[];
-  /** doors (special type 6) that are frames of scene.4ds – animated by doors.ts, not batched */
+  /** traffic lights (semafor.4ds): their RED / ORANGE / GREEN lamps are switched by signals.ts */
+  signals: { tpl: ModelTemplate; placement: PlacementInfo }[];
+  /** doors (special type 6) and drawbridge leaves (20) that are frames of scene.4ds – animated by doors.ts */
   doors: DoorDef[];
   /** trams / elevated trains (special type 8) – moved along the rails by transit.ts, not batched */
   vehicles: { tpl: ModelTemplate; placement: PlacementInfo }[];
+  /** music files (sounds/music/*.ogg, lower case) that the mission scripts start with stream_create */
+  scriptMusic: string[];
   /** per-frame update: LOD re-bucketing (throttled internally) */
   update(camera: THREE.Camera, lodScale: number): void;
   /** call after changing PartBatch.hidden flags */
@@ -96,6 +101,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const [s2buf, cachebuf] = await Promise.all([fetchGameFile(`${base}/scene2.bin`), fetchGameFile(`${base}/cache.bin`)]);
   if (!s2buf) throw new Error(`${base}/scene2.bin nenalezen`);
   const scene2 = parseScene2(s2buf);
+  const scriptMusic = findScriptMusic(s2buf);
   const cache = cachebuf ? parseCacheBin(cachebuf) : [];
   perf.phase("scene2 + cache.bin");
 
@@ -121,6 +127,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const collectGlows = (tpl: ModelTemplate, list: PlacementInfo[]) => {
     const v = new THREE.Vector3();
     for (const g of tpl.glows) {
+      if (signalColor(tpl, g.frameIndex)) continue; // traffic light lamps are switched by signals.ts
       let e = glowPoints.get(g.texture);
       if (!e) glowPoints.set(g.texture, (e = { size: g.size, pos: [] }));
       for (const p of list) {
@@ -134,9 +141,11 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const batches: PartBatch[] = [];
   const people: LoadedMission["people"] = [];
   const vehicles: LoadedMission["vehicles"] = [];
+  const signals: LoadedMission["signals"] = [];
 
   const addBatches = (tpl: ModelTemplate, list: PlacementInfo[], target: THREE.Group) => {
     for (const part of tpl.parts) {
+      if (signalColor(tpl, part.frame.index)) continue; // traffic light lamps: signals.ts
       const b = new PartBatch(tpl, part, list);
       batches.push(b);
       for (const m of b.meshes) target.add(m);
@@ -158,7 +167,26 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   if (sceneTpl) {
     // doors: the door frame and everything below it (handles, glass) swing together
     const doorData = new Map<string, Uint8Array>();
-    for (const o of scene2.objects) if (o.specialType === 6 && o.specialData) doorData.set(o.name.toLowerCase(), o.specialData);
+    const kinds = new Map<string, DoorDef["kind"]>();
+    for (const o of scene2.objects) {
+      // 6 = door, 20 = drawbridge leaf (no data)
+      if (o.specialType === 6 && o.specialData) doorData.set(o.name.toLowerCase(), o.specialData);
+      else if (o.specialType === 20) doorData.set(o.name.toLowerCase(), new Uint8Array(0));
+      else continue;
+      kinds.set(o.name.toLowerCase(), o.specialType === 20 ? "bridge" : "door");
+    }
+    // a drawbridge object names only its first leaf (LLsklap01) – the other leaves (LLsklap02) go with it
+    for (const [n, kind] of [...kinds]) {
+      if (kind !== "bridge") continue;
+      const prefix = n.replace(/\d+$/, "");
+      for (const f of sceneTpl.raw.frames) {
+        const fl = f.name.toLowerCase();
+        if (!doorData.has(fl) && fl.startsWith(prefix) && /^\d+$/.test(fl.slice(prefix.length))) {
+          doorData.set(fl, new Uint8Array(0));
+          kinds.set(fl, "bridge");
+        }
+      }
+    }
     const byIndex = new Map(sceneTpl.raw.frames.map((f) => [f.index, f]));
     const doorOf = (f: { parentId: number; name: string } | undefined): string | null => {
       for (let guard = 0; f && guard < 32; guard++) {
@@ -177,7 +205,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     }
     for (const [name, parts] of doorParts) {
       const frame = sceneTpl.frameMatrices.get(name);
-      if (frame) doors.push({ name, frame, parts, data: doorData.get(name.toLowerCase())! });
+      if (frame) doors.push({ name, frame, parts, data: doorData.get(name.toLowerCase())!, kind: kinds.get(name.toLowerCase()) ?? "door" });
     }
     const inDoor = new Set(doors.flatMap((d) => d.parts));
     for (const part of sceneTpl.parts) {
@@ -200,8 +228,11 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     if (cached) return cached;
     let m = objLocalMatrix(o);
     if (o.parent && depth < 32) {
-      const p = byName.get(o.parent);
-      const pm = p && p !== o ? resolveWorld(p, depth + 1) : sceneTpl?.frameMatrices.get(o.parent);
+      const pn = o.parent.trim(); // some names carry a trailing tab
+      const p = byName.get(o.parent) ?? byName.get(pn);
+      const frame = sceneTpl?.frameMatrices.get(o.parent) ?? sceneTpl?.frameMatrices.get(pn);
+      // a scene2 entry of type 0 only patches a scene.4ds frame (lightmap, hiding …) – the frame is the parent
+      const pm = p && p !== o && !(p.type === 0 && frame) ? resolveWorld(p, depth + 1) : frame;
       if (pm) m = pm.clone().multiply(m);
     }
     worldCache.set(o.name, m);
@@ -263,9 +294,12 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
           return false;
         });
         if (still.length) addBatches(tpl, still, layers.objects);
+        if (tpl.glows.length) collectGlows(tpl, still);
+        if (tpl.parts.some((p) => signalColor(tpl, p.frame.index))) for (const p of still) signals.push({ tpl, placement: p });
       }
       if (g.cache.length) addBatches(tpl, g.cache, layers.cache);
-      if (tpl.glows.length) collectGlows(tpl, [...g.objects, ...g.cache]);
+      if (tpl.glows.length) collectGlows(tpl, g.cache);
+      if (g.cache.length && tpl.parts.some((p) => signalColor(tpl, p.frame.index))) for (const p of g.cache) signals.push({ tpl, placement: p });
       if (g.backdrop.length) addBatches(tpl, g.backdrop, layers.backdrop);
     }),
   );
@@ -454,7 +488,9 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     chunks,
     people,
     vehicles,
+    scriptMusic,
     doors,
+    signals,
     refreshHidden,
     name,
     root,
@@ -474,4 +510,12 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     info,
     update,
   };
+}
+
+/** `stream_create n, "sounds\\music\\x.ogg"` in the mission scripts → ["x.ogg", …] (only .ogg – the game ships no .mp3) */
+function findScriptMusic(buf: ArrayBuffer): string[] {
+  const text = new TextDecoder("latin1").decode(buf);
+  const found = new Set<string>();
+  for (const m of text.matchAll(/stream_create\s+\d+\s*,\s*"sounds[\\/]music[\\/]([^"\\/]+\.ogg)"/gi)) found.add(m[1].toLowerCase());
+  return [...found];
 }

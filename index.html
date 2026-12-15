@@ -9,6 +9,8 @@
   <body>
     <div id="app"></div>
     <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · F = zpět k létání</div>
+    <div id="driveSpeed" hidden>0 km/h</div>
+    <div id="driveHint" hidden>W plyn · S brzda/couvání · A D zatáčení · mezerník ruční brzda · R na kola · V vystoupit</div>
     <aside id="panel">
       <h1>Lost Heaven viewer <a href="models.html" target="_blank" title="prohlížečka jednotlivých modelů">modely ↗</a></h1>
       <label>Mise
@@ -18,6 +20,10 @@
         <button id="dayNight" hidden title="Stejná mapa ve druhé denní době (kamera zůstane na místě)"></button>
       </div>
       <button id="walkBtn" class="wide" title="Spadneš z místa kamery na zem a chodíš (F)">Chodit po mapě (F)</button>
+      <div class="drive-row">
+        <button id="driveBtn" title="Auto se objeví před tebou (při chůzi) nebo na zemi pod kamerou (V)">Řídit auto (V)</button>
+        <select id="carModel" title="model auta (auta z provozu mise)"></select>
+      </div>
       <label>Dohled <span id="farValue"></span>
         <input id="far" type="range" min="100" max="5000" step="50" value="1500" />
       </label>
@@ -30,11 +36,17 @@
         <label><input type="checkbox" id="lay-objects" checked /> scene2.bin (objekty)</label>
         <label><input type="checkbox" id="lay-cache" checked /> cache.bin (statické budovy)</label>
         <label><input type="checkbox" id="fog" checked /> mlha</label>
+        <label title="Déšť z mise (scene2.bin, mise09-*); v ostatních misích se dá zapnout ručně"><input type="checkbox" id="rain" /> déšť <small id="rainInfo"></small></label>
         <label><input type="checkbox" id="lay-glows" checked /> záře lamp (glow)</label>
         <label><input type="checkbox" id="lamps" checked /> světla lamp (nejbližších 16)</label>
         <label><input type="checkbox" id="useLightmaps" checked /> lightmapy (stíny ze hry)</label>
         <label title="Řeky, továrny, klaksony, ruch čtvrtí – zvuky rozmístěné v misi (A0.dta)"><input type="checkbox" id="sounds" /> zvuky prostředí <small id="soundInfo"></small></label>
         <input id="soundVol" type="range" min="0" max="1" step="0.05" value="0.8" title="hlasitost zvuků" />
+        <label title="Hudba z AB.dta: ve městě podle čtvrti (zóny city_music_*), jinde skladba ze skriptu mise"><input type="checkbox" id="music" /> hudba <small id="musicInfo"></small></label>
+        <div class="music-row">
+          <select id="musicTrack" title="skladba"><option value="">auto – podle čtvrti / mise</option></select>
+          <input id="musicVol" type="range" min="0" max="1" step="0.05" value="0.5" title="hlasitost hudby" />
+        </div>
         <label><input type="checkbox" id="wire" /> drátový model</label>
       </fieldset>
       <fieldset>
@@ -45,9 +57,10 @@
       <fieldset>
         <legend>Život ve městě</legend>
         <div class="row">
-          <button id="ambientSpawn" title="Rozmístí chodce a auta z nastavení mise na cesty z check.bin kolem kamery">Rozmístit kolem kamery</button>
+          <button id="ambientSpawn" title="Rozmístí chodce (check.bin) a auta (silnice z road.bin) kolem kamery">Rozmístit kolem kamery</button>
           <button id="ambientClear">Odebrat</button>
         </div>
+        <button id="bridges" class="wide" hidden title="Zvedací mosty přes řeku (scene2 speciální typ 20)">Zvednout mosty</button>
         <div id="ambientStatus" class="hint"></div>
       </fieldset>
       <fieldset>

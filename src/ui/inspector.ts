@@ -3,9 +3,11 @@ import type { LoadedMission } from "../world/mission.ts";
 import type { PartBatch, PlacementInfo } from "../world/batches.ts";
 import { MtlFlag } from "../formats/fourds.ts";
 import type { MergedChunk } from "../world/merge.ts";
+import type { SceneObject } from "../formats/scene2.ts";
+import { scriptOf, highlightScript } from "../formats/script.ts";
 
-const TYPE_NAMES: Record<number, string> = { 0: "patch", 2: "světlo", 3: "kamera", 4: "zvuk", 9: "model", 12: "occluder", 0x99: "sektor", 0x9a: "lightmapa", 0x9b: "skript" };
-const SPECIAL_NAMES: Record<number, string> = { 2: "hráč", 4: "auto", 5: "skript", 6: "dveře", 8: "veřejné vozidlo", 0x15: "pes", 0x19: "pumpa", 0x1b: "postava", 0x23: "fyzikální objekt" };
+const TYPE_NAMES: Record<number, string> = { 0: "patch", 2: "světlo", 3: "kamera", 4: "zvuk", 6: "dummy", 9: "model", 14: "zvukový sektor", 12: "occluder", 0x99: "sektor", 0x9a: "lightmapa", 0x9b: "skript" };
+const SPECIAL_NAMES: Record<number, string> = { 2: "hráč", 4: "auto", 5: "skript", 6: "dveře", 8: "veřejné vozidlo", 12: "provoz", 18: "chodci", 20: "zvedací most", 0x15: "pes", 0x19: "pumpa", 0x1b: "postava", 0x23: "fyzikální objekt" };
 
 export interface Hit {
   batch: PartBatch;
@@ -28,6 +30,8 @@ export class Inspector {
   onFlyTo?: (target: THREE.Vector3, radius: number) => void;
   /** called by "Najít stejné" */
   onFindSame?: (model: string) => void;
+  /** a quoted object name in a script was clicked */
+  onOpenObject?: (name: string) => void;
 
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, panel: HTMLElement) {
     this.scene = scene;
@@ -133,8 +137,10 @@ export class Inspector {
       `<button class="close" title="Zavřít">×</button><h2>Objekt</h2><table>${rows.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join("")}</table>` +
       `<div class="actions"><button data-act="fly">Přiletět</button><button data-act="same">Najít stejné (${instCount})</button><button data-act="copy">Kopírovat pozici</button>${
         p.model.startsWith("models/") ? `<a class="btn" target="_blank" href="models.html#${encodeURIComponent(p.model.slice(7).replace(/\.4ds$/i, ""))}">Otevřít model ↗</a>` : ""
-      }</div>`;
+      }</div>` +
+      this.scriptHtml(mission, so);
     this.panel.hidden = false;
+    this.wireScript(so);
     this.panel.querySelector<HTMLButtonElement>(".close")!.onclick = () => this.show(mission, null);
     this.panel.querySelector<HTMLButtonElement>('[data-act="fly"]')!.onclick = () => {
       const s = bb.getBoundingSphere(new THREE.Sphere());
@@ -143,6 +149,63 @@ export class Inspector {
     this.panel.querySelector<HTMLButtonElement>('[data-act="same"]')!.onclick = () => this.onFindSame?.(p.model);
     this.panel.querySelector<HTMLButtonElement>('[data-act="copy"]')!.onclick = () =>
       navigator.clipboard?.writeText(`${f1(pos.x)}, ${f1(pos.y)}, ${f1(pos.z)}`);
+  }
+
+  /** objects without geometry (script dummies, sounds, lights…): name, type, position and script */
+  showObject(mission: LoadedMission, o: SceneObject, position: THREE.Vector3 | null) {
+    this.current = null;
+    if (position) {
+      this.box.box.setFromCenterAndSize(position, new THREE.Vector3(1.5, 1.5, 1.5));
+      this.box.visible = true;
+    } else this.box.visible = false;
+    const rows: [string, string][] = [
+      ["Objekt", esc(o.name)],
+      ["Zdroj", "scene2.bin"],
+      ["Typ", `${TYPE_NAMES[o.type] ?? o.type}${o.specialType ? ` / ${SPECIAL_NAMES[o.specialType] ?? o.specialType}` : ""}`],
+    ];
+    if (position) rows.push(["Pozice", `${f1(position.x)}, ${f1(position.y)}, ${f1(-position.z)} <small>(Mafia)</small>`]);
+    if (o.parent) rows.push(["Rodič", esc(o.parent.trim())]);
+    if (o.model) rows.push(["Model", esc(o.model)]);
+    if (o.hidden) rows.push(["Stav", "skrytý"]);
+    this.panel.innerHTML =
+      `<button class="close" title="Zavřít">×</button><h2>Objekt</h2><table>${rows.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join("")}</table>` +
+      (position ? `<div class="actions"><button data-act="fly">Přiletět</button></div>` : "") +
+      this.scriptHtml(mission, o);
+    this.panel.hidden = false;
+    this.wireScript(o);
+    this.panel.querySelector<HTMLButtonElement>(".close")!.onclick = () => this.show(mission, null);
+    const fly = this.panel.querySelector<HTMLButtonElement>('[data-act="fly"]');
+    if (fly && position) fly.onclick = () => this.onFlyTo?.(position, 3);
+  }
+
+  private scriptHtml(mission: LoadedMission, o: SceneObject | undefined): string {
+    const text = o ? scriptOf(o) : null;
+    if (!text) return "";
+    let names = this.nameCache.get(mission);
+    if (!names) {
+      names = new Set(mission.scene2.objects.map((x) => x.name.toLowerCase()));
+      for (const n of mission.sceneModel?.frameMatrices.keys() ?? []) names.add(n.toLowerCase());
+      this.nameCache.set(mission, names);
+    }
+    const set = names;
+    const lines = text.split(/\r?\n/).length;
+    return (
+      `<div class="script-head"><h2>Skript <small>${lines} řádků</small></h2>` +
+      `<button data-act="script-wide" title="širší panel">⇔</button><button data-act="script-copy">Kopírovat</button></div>` +
+      `<pre class="script">${highlightScript(text, (n) => set.has(n.toLowerCase()))}</pre>`
+    );
+  }
+  private readonly nameCache = new WeakMap<LoadedMission, Set<string>>();
+
+  private wireScript(o: SceneObject | undefined) {
+    const text = o ? scriptOf(o) : null;
+    if (!text) {
+      this.panel.classList.remove("wide");
+      return;
+    }
+    this.panel.querySelector<HTMLButtonElement>('[data-act="script-copy"]')!.onclick = () => navigator.clipboard?.writeText(text);
+    this.panel.querySelector<HTMLButtonElement>('[data-act="script-wide"]')!.onclick = () => this.panel.classList.toggle("wide");
+    for (const a of this.panel.querySelectorAll<HTMLElement>("pre.script [data-obj]")) a.onclick = () => this.onOpenObject?.(a.dataset.obj!);
   }
 
   clear() {

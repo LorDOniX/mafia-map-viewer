@@ -1,12 +1,16 @@
 import * as THREE from "three";
 import { FlyControls } from "./controls/fly.ts";
 import { Walker } from "./controls/walk.ts";
+import { Driver } from "./controls/drive.ts";
 import { CollisionWorld } from "./world/collision.ts";
 import { loadMission, type LoadedMission } from "./world/mission.ts";
 import { MissionSounds } from "./world/sounds.ts";
+import { MissionMusic } from "./world/music.ts";
+import { Rain } from "./world/rain.ts";
 import { Transit } from "./world/transit.ts";
 import { Doors } from "./world/doors.ts";
-import { stats as assetStats, updateAnimatedTextures, setTextureSupport } from "./world/assets.ts";
+import { SignalLamps } from "./world/signals.ts";
+import { stats as assetStats, updateAnimatedTextures, setTextureSupport, loadModel } from "./world/assets.ts";
 import { Inspector } from "./ui/inspector.ts";
 import { LightPool } from "./world/lightpool.ts";
 import { Minimap } from "./ui/minimap.ts";
@@ -117,13 +121,16 @@ function stopWalking() {
   walkBtn.textContent = "Chodit po mapě (F)";
   $("walkHint").hidden = true;
 }
+function collisionFor(m: LoadedMission): Promise<CollisionWorld | null> {
+  let p = collisionCache.get(m);
+  if (!p) collisionCache.set(m, (p = CollisionWorld.build(m)));
+  return p;
+}
 async function startWalking(from?: THREE.Vector3) {
   const m = current;
   if (!m) return;
-  let p = collisionCache.get(m);
-  if (!p) collisionCache.set(m, (p = CollisionWorld.build(m)));
   walkBtn.textContent = "načítám kolize…";
-  const world = await p;
+  const world = await collisionFor(m);
   if (current !== m) return;
   if (!world) {
     stopWalking();
@@ -144,6 +151,10 @@ async function startWalking(from?: THREE.Vector3) {
   $("walkHint").hidden = false;
 }
 function toggleWalking() {
+  if (driver) {
+    void exitCar();
+    return;
+  }
   if (walker) stopWalking();
   else {
     // mouse look without holding a button feels natural when walking
@@ -162,6 +173,126 @@ walkBtn.addEventListener("click", () => {
 window.addEventListener("keydown", (e) => {
   const tag = (e.target as HTMLElement)?.tagName;
   if (e.code === "KeyF" && tag !== "INPUT" && tag !== "SELECT") toggleWalking();
+});
+
+// ---------- driving (V) ----------
+let driver: Driver | null = null; // the car being driven
+let parked: Driver | null = null; // the car left standing after getting out
+const driveBtn = $<HTMLButtonElement>("driveBtn");
+const carSelect = $<HTMLSelectElement>("carModel");
+const driveHint = $("driveHint");
+const driveSpeed = $("driveSpeed");
+let allCarModels: string[] = [];
+void fetch("/game-api/models")
+  .then((r) => (r.ok ? r.json() : []))
+  .then((list: [string, number][]) => {
+    allCarModels = list.map(([n]) => n).filter((n) => /00\.4ds$/.test(n));
+    fillCarModels();
+  })
+  .catch(() => {});
+/** the mission's own traffic cars, otherwise every "<name>00.4ds" model */
+function fillCarModels() {
+  const own = ambient?.defs.cars.map((c) => c.model.replace(/^models\//, "")) ?? [];
+  const list = own.length ? own : allCarModels;
+  const keep = localStorage.getItem("carModel") ?? carSelect.value;
+  carSelect.replaceChildren(...list.map((f) => new Option(f.replace(/00\.4ds$/, ""), `models/${f}`)));
+  if ([...carSelect.options].some((o) => o.value === keep)) carSelect.value = keep;
+}
+carSelect.addEventListener("change", () => {
+  localStorage.setItem("carModel", carSelect.value);
+  carSelect.blur();
+});
+function updateDriveUi() {
+  driveBtn.classList.toggle("on", !!driver);
+  driveBtn.textContent = driver ? "Vystoupit (V)" : "Řídit auto (V)";
+  driveBtn.title = parked
+    ? "Do 10 m od zaparkovaného auta do něj nastoupíš, jinak se objeví nové (V)"
+    : "Auto se objeví před tebou (při chůzi) nebo na zemi pod kamerou (V)";
+  driveHint.hidden = driveSpeed.hidden = !driver;
+}
+function disposeCars() {
+  driver?.dispose();
+  parked?.dispose();
+  driver = parked = null;
+  if (ambient) ambient.obstacles = [];
+  updateDriveUi();
+}
+async function startDriving() {
+  const m = current;
+  if (!m || driver) return;
+  driveBtn.textContent = "načítám…";
+  const world = await collisionFor(m);
+  if (current !== m) return;
+  if (!world) {
+    updateDriveUi();
+    status.textContent = "Mise nemá kolize (tree.klz), řídit nejde.";
+    return;
+  }
+  const fwd = camera.getWorldDirection(new THREE.Vector3()).setY(0);
+  if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+  fwd.normalize();
+  const heading = Math.atan2(fwd.x, fwd.z);
+  const me = walker ? walker.pos.clone() : camera.position.clone();
+  let d: Driver | null = null;
+  if (parked && parked.pos.distanceTo(me) < 10) {
+    d = parked; // get back into the parked car
+    parked = null;
+  } else {
+    const tpl = await loadModel(carSelect.value || "models/taxi00.4ds");
+    if (current !== m) return;
+    if (!tpl) {
+      updateDriveUi();
+      status.textContent = `Model ${carSelect.value} se nepodařilo načíst.`;
+      return;
+    }
+    d = new Driver(world, tpl, m.root, camera, controls);
+    // walking: the car appears a few metres ahead; flying: on the ground below the camera
+    const at = walker ? me.clone().addScaledVector(fwd, 4 + d.length / 2) : me;
+    if (!d.place(at.x, walker ? me.y + 1 : at.y, at.z, heading)) {
+      d.dispose();
+      updateDriveUi();
+      status.textContent = "Pod kamerou není žádná zem – přeleť nad silnici a zkus to znovu.";
+      return;
+    }
+    parked?.dispose();
+    parked = null;
+  }
+  d.onCrash = (impact) => {
+    if (impact > 6) status.textContent = `Bum! (${(impact * 3.6).toFixed(0)} km/h)`;
+  };
+  if (walker) stopWalking();
+  flight = null;
+  driver = d;
+  controls.setAngles(Math.atan2(-Math.sin(d.heading), -Math.cos(d.heading)), -0.18);
+  if (!mouseLock.checked) {
+    mouseLock.checked = true;
+    mouseLock.dispatchEvent(new Event("change"));
+  }
+  renderer.domElement.requestPointerLock();
+  updateDriveUi();
+}
+async function exitCar() {
+  if (!driver) return;
+  const d = driver;
+  driver = null;
+  d.speed = 0;
+  parked = d;
+  updateDriveUi();
+  // out on the left side, then walk on
+  const p = d.exitPoint();
+  camera.position.set(p.x, p.y + 1.7 + 0.3, p.z);
+  await startWalking(camera.position.clone());
+}
+driveBtn.addEventListener("click", () => {
+  driveBtn.blur();
+  if (driver) void exitCar();
+  else void startDriving();
+});
+window.addEventListener("keydown", (e) => {
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (e.code !== "KeyV" || tag === "INPUT" || tag === "SELECT") return;
+  if (driver) void exitCar();
+  else void startDriving();
 });
 
 const lightPool = new LightPool(16);
@@ -220,13 +351,20 @@ const describeAmbient = () => {
   if (!ambient) return "";
   const { pedestrians, cars } = ambient.defs;
   const trams = transit?.count ? ` Po kolejích jezdí ${transit.count} tramvají a vlaků nadzemky.` : "";
-  return `Mise má ${pedestrians.length} typů chodců a ${cars.length} typů aut.${trams}`;
+  const sig = lamps?.traffic?.count ? ` ${lamps.traffic.count} křižovatek má semafory (${lamps.count} sloupů).` : "";
+  return `Mise má ${pedestrians.length} typů chodců a ${cars.length} typů aut.${trams}${sig}`;
 };
 $("ambientSpawn").addEventListener("click", async () => {
   if (!ambient || !current) return;
   ambientStatus.textContent = "rozmisťuji…";
   const local = current.root.worldToLocal(camera.position.clone());
   ambientStatus.textContent = await ambient.spawn(local, 250, 80, 30);
+});
+const bridgesBtn = $<HTMLButtonElement>("bridges");
+bridgesBtn.addEventListener("click", () => {
+  if (!doors) return;
+  doors.setBridges(!doors.bridgesRaised);
+  bridgesBtn.textContent = doors.bridgesRaised ? "Spustit mosty" : "Zvednout mosty";
 });
 $("ambientClear").addEventListener("click", () => {
   ambient?.clear();
@@ -328,6 +466,10 @@ function focusItem(r: SearchItem) {
       return;
     }
   }
+  if (r.object && current) {
+    inspector.showObject(current, r.object, r.hasPosition === false ? null : r.position);
+    if (r.hasPosition === false) return;
+  }
   inspector.onFlyTo?.(r.position, 6);
 }
 let searchTimer = 0;
@@ -345,9 +487,22 @@ inspector.onFindSame = (model) => {
   catSelect.value = "all";
   runSearch();
 };
+// names in a script ("sipka03", findactor …) open that object
+inspector.onOpenObject = (name) => {
+  const n = name.toLowerCase();
+  const items = search?.items.filter((it) => it.label.trim().toLowerCase() === n) ?? [];
+  const best = items.find((it) => it.placement) ?? items[0];
+  if (best) focusItem(best);
+  else status.textContent = `Objekt „${name}“ v misi není (nebo nemá pozici).`;
+};
 let flight: { from: THREE.Vector3; to: THREE.Vector3; look: THREE.Vector3; t: number } | null = null;
 inspector.onFlyTo = (target, radius) => {
   if (walker) stopWalking();
+  if (driver) {
+    parked = driver;
+    driver = null;
+    updateDriveUi();
+  }
   const dir = camera.position.clone().sub(target).setY(0).normalize();
   if (dir.lengthSq() === 0) dir.set(1, 0, 0);
   const dist = Math.max(radius * 2.2, 8);
@@ -401,6 +556,7 @@ camera.add(audioListener);
 let sounds: MissionSounds | null = null;
 let transit: Transit | null = null;
 let doors: Doors | null = null;
+let lamps: SignalLamps | null = null;
 const viewerLocal = new THREE.Vector3();
 const soundsInput = $<HTMLInputElement>("sounds");
 const soundVol = $<HTMLInputElement>("soundVol");
@@ -418,9 +574,82 @@ soundVol.addEventListener("input", () => {
 // browsers start audio only after a user gesture → resume on the first click / key
 for (const ev of ["pointerdown", "keydown"]) {
   window.addEventListener(ev, () => {
-    if (soundsInput.checked && audioListener.context.state !== "running") void audioListener.context.resume();
+    if ((soundsInput.checked || musicInput.checked) && audioListener.context.state !== "running") void audioListener.context.resume();
   });
 }
+// --- rain (scene2 chunk 0xaef0, the mise09-* maps; can be switched on anywhere) ---
+let rain: Rain | null = null;
+const rainInput = $<HTMLInputElement>("rain");
+const rainInfo = $<HTMLElement>("rainInfo");
+function setRain(on: boolean) {
+  rain?.dispose();
+  rain = null;
+  if (on && current) {
+    rain = new Rain(current);
+    scene.add(rain.mesh);
+  }
+  rainInfo.textContent = !current
+    ? ""
+    : current.scene2.rain?.enabled
+      ? `(v misi prší${rain?.shelterCount ? `, ${rain.shelterCount} přístřešky` : ""})`
+      : "(mise je suchá – zapnutím se přidá)";
+}
+rainInput.addEventListener("change", () => setRain(rainInput.checked));
+
+// --- music (AB.dta) ---
+let music: MissionMusic | null = null;
+const musicInput = $<HTMLInputElement>("music");
+const musicVol = $<HTMLInputElement>("musicVol");
+const musicTrack = $<HTMLSelectElement>("musicTrack");
+const musicInfo = $<HTMLElement>("musicInfo");
+musicInput.checked = localStorage.getItem("useMusic") === "1";
+musicVol.value = localStorage.getItem("musicVolume") ?? musicVol.value;
+musicInput.addEventListener("change", () => {
+  localStorage.setItem("useMusic", musicInput.checked ? "1" : "0");
+  music?.setEnabled(musicInput.checked);
+});
+musicVol.addEventListener("input", () => {
+  localStorage.setItem("musicVolume", musicVol.value);
+  music?.setVolume(Number(musicVol.value));
+});
+musicTrack.addEventListener("change", () => {
+  music?.setChoice(musicTrack.value);
+  if (musicTrack.value && !musicInput.checked) {
+    musicInput.checked = true;
+    musicInput.dispatchEvent(new Event("change"));
+  }
+});
+let allMusic: string[] = [];
+void fetch("/game-api/music")
+  .then((r) => (r.ok ? r.json() : []))
+  .then((list: string[]) => {
+    allMusic = list;
+    fillMusicTracks();
+  })
+  .catch(() => {});
+/** select: auto, then this mission's tracks (zones, script), then everything else in sounds/music */
+function fillMusicTracks() {
+  const keep = musicTrack.value;
+  const own = new Set<string>([...(music?.zones.map((z) => z.file) ?? []), ...(music?.scriptTracks ?? [])]);
+  const opts = [new Option(music && !music.hasAuto ? "auto – mise nemá hudbu" : "auto – podle čtvrti / mise", "")];
+  const label = (f: string) => f.replace(/\.ogg$/i, "");
+  if (own.size) {
+    const g = document.createElement("optgroup");
+    g.label = "v této misi";
+    for (const f of [...own].sort()) g.append(new Option(label(f), f));
+    opts.push(g as unknown as HTMLOptionElement);
+  }
+  const rest = allMusic.filter((f) => !own.has(f));
+  if (rest.length) {
+    const g = document.createElement("optgroup");
+    g.label = "ostatní";
+    for (const f of rest) g.append(new Option(label(f), f));
+    opts.push(g as unknown as HTMLOptionElement);
+  }
+  musicTrack.replaceChildren(...opts);
+  musicTrack.value = [...own, ...rest].includes(keep) ? keep : "";
+}
+
 function soundStatus() {
   if (!sounds) return "";
   if (!sounds.count) return "(mise nemá zvuky)";
@@ -451,6 +680,7 @@ dayNightBtn.addEventListener("click", () => {
 
 async function open(name: string, keepCamera = false) {
   stopWalking();
+  disposeCars();
   const camPos = camera.position.clone();
   const camDir = camera.getWorldDirection(new THREE.Vector3());
   if (current) {
@@ -510,11 +740,26 @@ async function open(name: string, keepCamera = false) {
     scene.add(sounds.group);
     sounds.setVolume(Number(soundVol.value));
     sounds.setEnabled(soundsInput.checked);
+    rainInput.checked = !!m.scene2.rain?.enabled;
+    setRain(rainInput.checked);
+    music?.dispose();
+    music = new MissionMusic(m, audioListener);
+    fillMusicTracks();
+    music.setChoice(musicTrack.value);
+    music.setVolume(Number(musicVol.value));
+    music.setEnabled(musicInput.checked);
+    lamps?.dispose();
+    lamps = new SignalLamps(m);
+    await lamps.init();
     ambient?.dispose();
     ambient = new AmbientLife(m);
+    ambient.signals = lamps.traffic;
+    fillCarModels();
     doors?.dispose();
     doors = new Doors(m.doors);
     m.layers.scene4ds.add(doors.group);
+    bridgesBtn.hidden = !doors.bridgeCount;
+    bridgesBtn.textContent = "Zvednout mosty";
     doors.onSound = (file, at) => void sounds?.playOneShot(file, m.root.localToWorld(at.clone()));
     transit?.dispose();
     transit = new Transit(m);
@@ -579,7 +824,8 @@ renderer.setAnimationLoop((t) => {
     camera.position.lerpVectors(flight.from, flight.to, k);
     controls.lookAt(flight.look);
     if (flight.t >= 1) flight = null;
-  } else if (walker) walker.update(dt);
+  } else if (driver) driver.update(dt);
+  else if (walker) walker.update(dt);
   else controls.update(dt);
   camera.updateMatrixWorld();
   current?.update(camera, lodScale);
@@ -591,10 +837,23 @@ renderer.setAnimationLoop((t) => {
   }
   current?.layers.backdrop.position.copy(camera.position); // sky box follows the camera
   updateAnimatedTextures(t);
+  parked?.update(dt, false);
+  if (ambient && (driver || parked)) {
+    // traffic keeps its distance from the player's car, and the car bumps into traffic
+    const cars = [driver, parked].filter((c): c is Driver => !!c);
+    ambient.obstacles = cars.map((c) => new THREE.Vector3(c.pos.x, c.pos.y, -c.pos.z));
+    if (driver) ambient.carCircles(driver.obstacles);
+  }
   ambient?.update(dt);
   sounds?.update(dt);
+  music?.update();
+  rain?.update(dt, camera);
   transit?.update(dt);
-  if (doors?.count && current) doors.update(dt, current.root.worldToLocal(viewerLocal.copy(camera.position)));
+  lamps?.update(Math.min(dt, 0.1));
+  if (doors?.count && current) {
+    doors.update(dt, current.root.worldToLocal(viewerLocal.copy(camera.position)));
+    if (ambient) ambient.blockers = doors.bridgeCount ? doors.raisedBridges() : [];
+  }
   for (const c of scenePeople) c.update(dt);
   if (measureFirstFrame) {
     // first frame after loading uploads textures/geometry to the GPU and compiles shaders
@@ -616,6 +875,8 @@ renderer.setAnimationLoop((t) => {
     const info = renderer.info.render;
     const mi = current?.info;
     soundInfo.textContent = soundStatus();
+    if (driver) driveSpeed.textContent = `${driver.kmh.toFixed(0)} km/h`;
+    musicInfo.textContent = music?.status() ?? "";
     statsEl.textContent =
       `${fps.toFixed(0)} FPS · ${info.calls} draw calls · ${(info.triangles / 1000).toFixed(0)}k tri\n` +
       `pozice ${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${(-p.z).toFixed(1)} (Mafia souř.)\n` +
@@ -628,4 +889,4 @@ renderer.setAnimationLoop((t) => {
 });
 
 // handy for debugging from the devtools console
-Object.assign(window as unknown as Record<string, unknown>, { viewer: { THREE, scene, camera, controls, renderer, inspector, pickAt, minimap, perf, get walker() { return walker; }, get mission() { return current; }, get sounds() { return sounds; }, get transit() { return transit; }, get doors() { return doors; } } });
+Object.assign(window as unknown as Record<string, unknown>, { viewer: { THREE, scene, camera, controls, renderer, inspector, pickAt, minimap, perf, get walker() { return walker; }, get driver() { return driver; }, get parked() { return parked; }, get mission() { return current; }, get sounds() { return sounds; }, get music() { return music; }, get rain() { return rain; }, get transit() { return transit; }, get doors() { return doors; }, get lamps() { return lamps; }, get ambient() { return ambient; } } });

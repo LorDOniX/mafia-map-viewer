@@ -7,7 +7,7 @@
 //
 // Steps (each one skips work that is already done):
 //   1. extract the DTA archives the viewer needs (A1 missions, A2 models, A4 animations, A6 textures,
-//      a8 patch on top, from A0 only the sounds the missions use)
+//      a8 patch on top, from A0 only the sounds the missions use, AB music)
 //      into <game>/extracted
 //   2. merge with loose game files (maps/, models/, missions/ in the game folder win, like in the game)
 //      into <game>/viewer-data with lower-case names (hard links where possible → no extra disk space)
@@ -26,11 +26,12 @@
 //   viewer-data/models/<name>.4ds                  all models
 //   viewer-data/anims/<name>.5ds                   character animations (standing pose for people)
 //   viewer-data/sounds/<name>.wav                  ambient sounds placed in the missions (A0)
+//   viewer-data/sounds/music/<name>.ogg            music (AB)
 //   viewer-data/maps/<name>.bmp / .tga             original textures (fallback, previews, glTF export)
 //   viewer-data/maps/<name>.btx / .ck.btx          GPU-ready textures
 //
 // The game data stays copyrighted – keep viewer-data local, never publish it.
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { extractArchive } from "./dta.ts";
 import { decodeBMP } from "../src/formats/bmp.ts";
@@ -137,6 +138,17 @@ if (!stopped && !existsSync(soundsMarker) && !timeUp()) {
   } else console.warn(`  ! a0.dta (zvuky) nenalezen – mapa zůstane bez zvuků`);
 }
 
+// music (AB.dta, 37 ogg ≈ 120 MB): district music + mission tracks
+const musicMarker = join(extracted, ".music-done");
+if (!stopped && !existsSync(musicMarker) && !timeUp()) {
+  const abDta = findArchive("ab.dta");
+  if (abDta) {
+    console.log("  rozbaluji hudbu (AB)…");
+    extractArchive(abDta, extracted, (n) => n.startsWith("sounds/music/") && n.endsWith(".ogg"));
+    writeFileSync(musicMarker, new Date().toISOString());
+  } else console.warn(`  ! ab.dta (hudba) nenalezen – mapa zůstane bez hudby`);
+}
+
 // ---------- 2. merge loose + extracted into viewer-data ----------
 const roots = [gameDir, extracted]; // first hit wins
 const sources = {
@@ -145,6 +157,7 @@ const sources = {
   maps: new Map<string, string>(),
   anims: new Map<string, string>(),
   sounds: new Map<string, string>(),
+  music: new Map<string, string>(),
 };
 const EXT = { models: [".4ds"], maps: [".bmp", ".tga"], anims: [".5ds"], sounds: [".wav"] } as const;
 for (const root of roots) {
@@ -156,6 +169,12 @@ for (const root of roots) {
       for (const n of list(join(root, dir))) {
         const l = n.toLowerCase();
         if (exts.some((e) => l.endsWith(e)) && !target.has(l)) target.set(l, join(root, dir, n));
+        else if (d === "sounds" && l === "music") {
+          for (const t of list(join(root, dir, n))) {
+            const tl = t.toLowerCase();
+            if (tl.endsWith(".ogg") && !sources.music.has(tl)) sources.music.set(tl, join(root, dir, n, t));
+          }
+        }
       }
     } else if (d === "missions") {
       for (const m of list(join(root, dir))) {
@@ -172,6 +191,30 @@ for (const root of roots) {
   }
 }
 for (const [m, files] of sources.missions) if (!files.has("scene2.bin")) sources.missions.delete(m);
+// a loose model in the game folder wins over the archive – unless it is broken (e.g. a modded 9dixie2.4DS
+// in a newer format): then the original from A2.dta is used
+{
+  const loose = list(gameDir).find((d) => d.toLowerCase() === "models");
+  const packed = list(extracted).find((d) => d.toLowerCase() === "models");
+  if (loose && packed) {
+    const orig = new Map(list(join(extracted, packed)).map((n) => [n.toLowerCase(), join(extracted, packed, n)]));
+    for (const [n, src] of sources.models) {
+      const alt = orig.get(n);
+      if (!alt || !src.startsWith(join(gameDir, loose))) continue;
+      try {
+        parse4DS(ab(readFileSync(src)));
+      } catch (e) {
+        try {
+          parse4DS(ab(readFileSync(alt)));
+          sources.models.set(n, alt);
+          console.warn(`  ! ${loose}/${n} ve složce hry je nečitelný (${(e as Error).message.slice(0, 60)}) – použit originál z A2.dta`);
+        } catch {
+          /* both broken → keep the loose one, the report lists it */
+        }
+      }
+    }
+  }
+}
 
 let linked = 0;
 let copied = 0;
@@ -181,9 +224,19 @@ function place(src: string, dst: string) {
     const d = statSync(dst);
     if (d.ino === s.ino && d.ino !== 0) return; // already the same file (hard link)
     if (d.size === s.size && d.mtimeMs >= s.mtimeMs) return; // up to date copy
-    copyFileSync(src, dst); // overwrite in place (no delete needed)
-    copied++;
-    return;
+    if (d.nlink > 1) {
+      // hard link to some other source file: writing into it would change that file too → replace the link
+      try {
+        unlinkSync(dst);
+      } catch {
+        console.warn(`  ! ${dst} nejde nahradit (hard link), přeskočeno`);
+        return;
+      }
+    } else {
+      copyFileSync(src, dst); // overwrite in place (no delete needed)
+      copied++;
+      return;
+    }
   }
   try {
     linkSync(src, dst);
@@ -194,18 +247,19 @@ function place(src: string, dst: string) {
   }
 }
 if (!stopped) {
-  console.log(`2/4 slučuji do ${out}: ${sources.missions.size} misí, ${sources.models.size} modelů, ${sources.maps.size} textur, ${sources.anims.size} animací, ${sources.sounds.size} zvuků…`);
+  console.log(`2/4 slučuji do ${out}: ${sources.missions.size} misí, ${sources.models.size} modelů, ${sources.maps.size} textur, ${sources.anims.size} animací, ${sources.sounds.size} zvuků, ${sources.music.size} skladeb…`);
   outer: for (const [m, files] of sources.missions) {
     mkdirSync(join(out, "missions", m), { recursive: true });
     for (const [n, src] of files) place(src, join(out, "missions", m, n));
     if (timeUp()) break outer;
   }
-  for (const kind of ["models", "maps", "anims", "sounds"] as const) {
+  for (const kind of ["models", "maps", "anims", "sounds", "music"] as const) {
     if (timeUp()) break;
-    mkdirSync(join(out, kind), { recursive: true });
+    const dirOut = kind === "music" ? join(out, "sounds", "music") : join(out, kind);
+    mkdirSync(dirOut, { recursive: true });
     let i = 0;
     for (const [n, src] of sources[kind]) {
-      place(src, join(out, kind, n));
+      place(src, join(dirOut, n));
       if (++i % 500 === 0) process.stdout.write(`\r  ${kind}: ${i}/${sources[kind].size}`);
       if (timeUp()) break;
     }

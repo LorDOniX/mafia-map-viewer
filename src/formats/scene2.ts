@@ -77,11 +77,68 @@ export interface SceneSound {
   sector?: string;
 }
 
+/**
+ * Rain (chunk 0xaef0, only the four mise09-* maps): 14 pairs u32 key + u32/f32 value.
+ * Meaning of the keys is inferred from the values: 0 on, 3 drop colour RGBA, 5 radius around the camera,
+ * 6 drop length, 7 drop width, 8 fall speed, 9 height, 10 drop count, 11-13 fall direction.
+ */
+export interface SceneRain {
+  enabled: boolean;
+  /** 0..1 RGBA */
+  color: [number, number, number, number];
+  color2: [number, number, number, number];
+  radius: number;
+  length: number;
+  width: number;
+  speed: number;
+  height: number;
+  count: number;
+  direction: Vec3;
+  /** raw values by key (u32 bits) */
+  raw: Map<number, number>;
+  /** frames of scene.4ds where it does not rain (chunk 0xaef1, "sem_neprsi01" – dummies with a box) */
+  shelters: string[];
+}
+
 export interface Scene2 {
   viewDistance?: number;
   fov?: number;
   clipping?: [number, number];
   objects: SceneObject[];
+  rain?: SceneRain;
+}
+
+function readRain(r: BinaryReader, c: Chunk): SceneRain {
+  const raw = new Map<number, number>();
+  while (r.pos + 8 <= c.end) {
+    const k = r.u32();
+    raw.set(k, r.u32() >>> 0);
+  }
+  const fb = new DataView(new ArrayBuffer(4));
+  const f = (k: number, d: number) => {
+    const v = raw.get(k);
+    if (v === undefined) return d;
+    fb.setUint32(0, v, true);
+    return fb.getFloat32(0, true);
+  };
+  const rgba = (k: number): [number, number, number, number] => {
+    const v = raw.get(k) ?? 0;
+    return [(v & 0xff) / 255, ((v >>> 8) & 0xff) / 255, ((v >>> 16) & 0xff) / 255, ((v >>> 24) & 0xff) / 255];
+  };
+  return {
+    enabled: (raw.get(0) ?? 0) !== 0,
+    color: rgba(3),
+    color2: rgba(4),
+    radius: f(5, 25),
+    length: f(6, 1),
+    width: f(7, 0.05),
+    speed: f(8, 20),
+    height: f(9, 12),
+    count: raw.get(10) ?? 3000,
+    direction: [f(11, 0), f(12, -1), f(13, 0)],
+    raw,
+    shelters: [],
+  };
 }
 
 interface Chunk {
@@ -248,6 +305,21 @@ export function parseScene2(buffer: ArrayBuffer): Scene2 {
         case 0x3211:
           scene.clipping = r.vec2();
           break;
+        case 0xaef0:
+          scene.rain = { ...readRain(r, c), shelters: scene.rain?.shelters ?? [] };
+          break;
+        case 0xaef1: {
+          // u32 count, then u32 length (incl. the 0) + name
+          const n = r.u32();
+          const names: string[] = [];
+          for (let i = 0; i < n && r.pos + 4 <= c.end; i++) {
+            const len = r.u32();
+            names.push(r.str(len).replace(/\0.*$/s, ""));
+          }
+          if (scene.rain) scene.rain.shelters = names;
+          else scene.rain = { ...readRain(r, { id: 0, start: c.end, end: c.end }), enabled: false, shelters: names };
+          break;
+        }
         case 0x4010: {
           const o = readObject(r, c);
           scene.objects.push(o);

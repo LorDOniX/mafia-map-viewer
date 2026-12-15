@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { LoadedMission } from "../world/mission.ts";
 import type { PartBatch, PlacementInfo } from "../world/batches.ts";
-import { ObjectType } from "../formats/scene2.ts";
+import { ObjectType, type SceneObject } from "../formats/scene2.ts";
+import { scriptOf } from "../formats/script.ts";
 
 export interface SearchItem {
   label: string;
@@ -10,6 +11,12 @@ export interface SearchItem {
   /** three.js world space */
   position: THREE.Vector3;
   placement?: PlacementInfo;
+  /** scene2 object (non-visual objects and everything with a script) */
+  object?: SceneObject;
+  /** script text, searched as well */
+  script?: string;
+  /** false when the object has no known place (position is then 0,0,0) */
+  hasPosition?: boolean;
 }
 
 export const CATEGORIES: [string, string][] = [
@@ -87,21 +94,36 @@ export class MissionSearch {
         this.items.push({ label: p.model.replace(/^models\//, ""), detail: `cache · ${p.name}`, category: "cache", position: toWorld(p.matrix), placement: p });
       } else {
         const o = scene2ByName.get(p.name);
+        const script = o ? scriptOf(o) : null;
         this.items.push({
           label: p.name,
-          detail: p.model.replace(/^models\//, ""),
+          detail: p.model.replace(/^models\//, "") + (script ? " · skript" : ""),
           category: categoryOf(o?.type ?? 9, o?.specialType),
           position: toWorld(p.matrix),
           placement: p,
+          object: o,
+          script: script ?? undefined,
         });
       }
     }
     // non-visual scene2 objects (lights, sounds, cameras, scripts…)
+    const placed = new Set(mission.placements.filter((p) => p.source === "scene2.bin").map((p) => p.name));
     for (const o of mission.scene2.objects) {
-      if (!o.name || o.type === ObjectType.Model || o.type === 0) continue;
-      const m = mission.objectMatrices.get(o.name);
-      if (!m) continue;
-      this.items.push({ label: o.name, detail: `typ ${o.type}`, category: categoryOf(o.type, o.specialType), position: toWorld(m) });
+      if (!o.name || placed.has(o.name)) continue;
+      const script = scriptOf(o);
+      // patches of scene.4ds frames (type 0) only when they carry a script (doors, bridges, triggers)
+      if ((o.type === ObjectType.Model || o.type === 0) && !script) continue;
+      const m = mission.objectMatrices.get(o.name) ?? mission.sceneModel?.frameMatrices.get(o.name.trim());
+      if (!m && !script) continue;
+      this.items.push({
+        label: o.name,
+        detail: `typ ${o.type}${script ? " · skript" : ""}`,
+        category: categoryOf(o.type, o.specialType),
+        position: m ? toWorld(m) : new THREE.Vector3(),
+        object: o,
+        script: script ?? undefined,
+        hasPosition: !!m,
+      });
     }
   }
 
@@ -110,7 +132,7 @@ export class MissionSearch {
     const out: SearchItem[] = [];
     for (const it of this.items) {
       if (category !== "all" && it.category !== category) continue;
-      if (t && !it.label.toLowerCase().includes(t) && !it.detail.toLowerCase().includes(t)) continue;
+      if (t && !it.label.toLowerCase().includes(t) && !it.detail.toLowerCase().includes(t) && !it.script?.toLowerCase().includes(t)) continue;
       out.push(it);
       if (out.length >= limit) break;
     }

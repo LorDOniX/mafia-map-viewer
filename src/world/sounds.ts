@@ -29,7 +29,7 @@ function loadBuffer(ctx: AudioContext, file: string): Promise<AudioBuffer | null
 }
 
 /** vertical prism: convex hull of the volume points in the XZ plane + height range (world space) */
-class Zone {
+export class Zone {
   readonly hull: [number, number][];
   readonly minY: number;
   readonly maxY: number;
@@ -68,6 +68,24 @@ function convexHull(pts: [number, number][]): [number, number][] {
   return lower.slice(0, -1).concat(upper.slice(0, -1)); // counter-clockwise
 }
 
+/** sound sectors (scene2 type 14 volumes) by lower-case name, world space */
+export function soundZones(mission: LoadedMission): Map<string, Zone> {
+  mission.root.updateMatrixWorld(true);
+  const toWorld = mission.root.matrixWorld;
+  const zones = new Map<string, Zone>();
+  for (const o of mission.scene2.objects) {
+    if (!o.volumePoints) continue;
+    const m = mission.objectMatrices.get(o.name);
+    if (!m) continue;
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < o.volumePoints.length; i += 3) {
+      pts.push(new THREE.Vector3(o.volumePoints[i], o.volumePoints[i + 1], o.volumePoints[i + 2]).applyMatrix4(m).applyMatrix4(toWorld));
+    }
+    zones.set(o.name.toLowerCase(), new Zone(pts));
+  }
+  return zones;
+}
+
 interface Emitter {
   name: string;
   def: SceneSound;
@@ -97,19 +115,8 @@ export class MissionSounds {
   constructor(mission: LoadedMission, listener: THREE.AudioListener) {
     this.listener = listener;
     this.group.name = "sounds";
-    mission.root.updateMatrixWorld(true);
     const toWorld = mission.root.matrixWorld;
-    const zones = new Map<string, Zone>();
-    for (const o of mission.scene2.objects) {
-      if (!o.volumePoints) continue;
-      const m = mission.objectMatrices.get(o.name);
-      if (!m) continue;
-      const pts: THREE.Vector3[] = [];
-      for (let i = 0; i < o.volumePoints.length; i += 3) {
-        pts.push(new THREE.Vector3(o.volumePoints[i], o.volumePoints[i + 1], o.volumePoints[i + 2]).applyMatrix4(m).applyMatrix4(toWorld));
-      }
-      zones.set(o.name.toLowerCase(), new Zone(pts));
-    }
+    const zones = soundZones(mission);
     for (const o of mission.scene2.objects) {
       const def = o.sound;
       if (!def || !def.file || !def.autoplay || o.hidden) continue;

@@ -332,6 +332,7 @@ export function parse4DS(buffer: ArrayBuffer): Model4DS {
   const magic = r.str(4);
   if (magic !== "4DS") throw new Error("Not a 4DS file");
   const version = r.u16();
+  if (version === 58) return parseV58(new Uint8Array(buffer));
   if (version !== 29 && version !== 27) throw new Error(`Unsupported 4DS version ${version}`);
   r.skip(8); // FILETIME
   const materials: Material4DS[] = [];
@@ -342,4 +343,62 @@ export function parse4DS(buffer: ArrayBuffer): Model4DS {
   for (let i = 0; i < nf; i++) frames.push(readFrame(r, i + 1));
   const hasAnimation = !r.eof && r.u8() !== 0;
   return { version, materials, frames, hasAnimation };
+}
+
+/**
+ * Version 58 – a different (older / tool) export; the game ships exactly one: models/tvoda01.4ds (an
+ * unused 2.2 km water plane). Layout as far as needed: FILETIME, u8 len + name, u8, u16 vertexCount,
+ * u16 1, f32, vertices (pos3 normal3 uv2), u16 0, u16 faceCount, faces (3×u16), then the material as
+ * zero-terminated strings ("tvoda", "TVODA.BMP", colours) and the frame ("Box53", u32, position).
+ */
+function parseV58(b: Uint8Array): Model4DS {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let o = 14;
+  const nameLen = b[o++];
+  const name = String.fromCharCode(...b.subarray(o, o + nameLen));
+  o += nameLen + 1;
+  const vertexCount = dv.getUint16(o, true);
+  o += 2 + 2 + 4;
+  const vertices = new Float32Array(vertexCount * 8);
+  for (let i = 0; i < vertexCount * 8; i++) vertices[i] = dv.getFloat32(o + i * 4, true);
+  o += vertexCount * 32;
+  o += 2;
+  const faceCount = dv.getUint16(o, true);
+  o += 2;
+  const indices = new Uint16Array(faceCount * 3);
+  for (let i = 0; i < faceCount * 3; i++) indices[i] = dv.getUint16(o + i * 2, true);
+  o += faceCount * 6;
+  if (o > b.length || indices.some((i) => i >= vertexCount)) throw new Error("4DS v58: unexpected layout");
+  const tail = String.fromCharCode(...b.subarray(o));
+  const tex = /[\w-]+\.bmp/i.exec(tail)?.[0].toLowerCase();
+  const position: [number, number, number] = [0, 0, 0];
+  const at = tail.lastIndexOf(name + "\0");
+  if (at >= 0 && o + at + nameLen + 1 + 16 <= b.length) {
+    const p = o + at + nameLen + 1 + 4;
+    for (let k = 0; k < 3; k++) position[k] = dv.getFloat32(p + k * 4, true);
+  }
+  const material: Material4DS = {
+    flags: tex ? MtlFlag.DiffuseTex : 0,
+    ambient: [1, 1, 1],
+    diffuse: [1, 1, 1],
+    emissive: [0, 0, 0],
+    opacity: 1,
+    diffuseTexture: tex,
+  };
+  const frame: Frame4DS = {
+    index: 1,
+    type: FrameType.Visual,
+    visualType: VisualType.Object,
+    visualFlags: 0,
+    parentId: 0,
+    position,
+    scale: [1, 1, 1],
+    rotation: [0, 0, 0, 1],
+    cullingFlags: 9,
+    name,
+    params: "",
+    instanceId: 0,
+    lods: [{ distance: 0, vertices, vertexCount, faceGroups: [{ indices, materialId: 1 }] }],
+  };
+  return { version: 58, materials: [material], frames: [frame], hasAnimation: false };
 }
