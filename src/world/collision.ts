@@ -124,6 +124,24 @@ export class CollisionWorld {
     return best;
   }
 
+  /** does a wall (or column) stand within r of a person's body at (x, y feet, z)? world space */
+  blocked(x: number, y: number, z: number, r: number): boolean {
+    const p = _bp;
+    for (const i of this.query(x, z, r + 0.1, tmpList)) {
+      if (Math.abs(this.normals[i * 3 + 1]) > 0.7) continue;
+      for (const h of [0.6, 1.3]) {
+        closestPointOnTriangle(this.tri, i * 9, p.set(x, y + h, z), _bq);
+        if (p.distanceToSquared(_bq) < r * r) return true;
+      }
+    }
+    for (const ci of this.cylindersNear(x, z)) {
+      const c = this.cylinders[ci];
+      if (y + 1.8 < c.y0 || y > c.y1) continue;
+      if (Math.hypot(x - c.x, z - c.z) < c.r + r) return true;
+    }
+    return false;
+  }
+
   static async build(mission: LoadedMission): Promise<CollisionWorld | null> {
     const buf = await fetchGameFile(`missions/${mission.name}/tree.klz`);
     if (!buf) return null;
@@ -170,6 +188,8 @@ export class CollisionWorld {
 }
 
 const tmpList: number[] = [];
+const _bp = new THREE.Vector3();
+const _bq = new THREE.Vector3();
 
 /** y where a vertical line at (x, z) hits the triangle, or null */
 function rayDownTriangle(t: Float32Array, o: number, x: number, z: number): number | null {

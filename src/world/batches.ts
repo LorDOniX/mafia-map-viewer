@@ -13,6 +13,8 @@ export interface PlacementInfo {
   type?: number;
   specialType?: number;
   parent?: string;
+  /** interior sector of scene.4ds the placement belongs to (lower case), undefined = outdoors */
+  sector?: string;
   /** index into the mission's placement list */
   index: number;
 }

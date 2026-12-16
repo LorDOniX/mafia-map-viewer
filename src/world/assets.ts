@@ -378,6 +378,11 @@ export interface ModelTemplate {
   name: string;
   parts: ModelPart[];
   glows: ModelGlow[];
+  /**
+   * car lamp glows (BILLBOARD* quads with 2clgl.bmp – headlights – or 2cbgl.bmp – tail lights, indicators):
+   * the game shows them only with the lights on, so they are kept out of `parts` (see carLights.ts)
+   */
+  lampGlows: ModelPart[];
   /** model-space matrix of every named frame (for parenting scene2 objects to scene.4ds frames) */
   frameMatrices: Map<string, THREE.Matrix4>;
   raw: Model4DS;
@@ -494,6 +499,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
 
       const lodsByFrame = new Map<number, PartLod[]>();
       const parts: ModelPart[] = [];
+      const lampGlows: ModelPart[] = [];
       for (const f of raw.frames) {
         if (f.type !== FrameType.Visual || !f.lods || isHelperFrame(f)) continue;
         const sourceIndex = f.instanceId || f.index;
@@ -524,7 +530,9 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           billboardAxis = f.billboardAxis ?? 1;
           lods = lods.map((l) => ({ ...l, materials: l.materials.map((m) => billboardMaterial(m, billboardAxis!)) }));
         }
-        parts.push({ name: f.name, lods, matrix: world[f.index - 1], billboardAxis, frame: f });
+        const part = { name: f.name, lods, matrix: world[f.index - 1], billboardAxis, frame: f };
+        if (/^billboard/i.test(f.name) && lods[0].materials.some((m) => /^2c[bl]gl/i.test(m.name))) lampGlows.push(part);
+        else parts.push(part);
       }
       // glow sprites: textures of the referenced materials, additive
       const glows: ModelGlow[] = [];
@@ -556,7 +564,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           };
         }
       }
-      return { name: key, parts, glows, frameMatrices, raw, materials, skin };
+      return { name: key, parts, glows, lampGlows, frameMatrices, raw, materials, skin };
     })();
     modelCache.set(key, p);
   }

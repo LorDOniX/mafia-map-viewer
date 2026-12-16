@@ -111,8 +111,21 @@ export interface Frame4DS {
   /** lens flare / glow sprites (visual type Lens) */
   glows?: { position: number; materialId: number }[];
   dummyBox?: [number, number, number, number, number, number];
-  /** sector / occluder hull (local space) */
+  /** sector / occluder hull (sectors: world space, occluders: local space) */
   hull?: { vertices: Float32Array; indices: Uint16Array };
+  /** sector portals (world space): the openings (doors, windows) through which the sector is seen */
+  portals?: Portal4DS[];
+}
+
+export interface Portal4DS {
+  /** plane: normal + d, n·p + d = 0 (world space) */
+  plane: [number, number, number, number];
+  /** 4 = enabled; 0x40 seen too */
+  flags: number;
+  /** distances, 0 = always (the only values seen in the game) */
+  near: number;
+  far: number;
+  vertices: Float32Array;
 }
 
 export interface Model4DS {
@@ -294,9 +307,15 @@ function readFrame(r: BinaryReader, index: number): Frame4DS {
       f.hull = { vertices: r.f32array(nv * 3), indices: r.u16array(nf * 3) };
       r.skip(24);
       const np = r.u8();
+      f.portals = [];
       for (let p = 0; p < np; p++) {
         const pv = r.u8();
-        r.skip(16 + 4 + 8 + pv * 12);
+        // u32 flags, f32 near, f32 far, plane normal + d, vertices
+        const flags = r.u32();
+        const near = r.f32();
+        const far = r.f32();
+        const plane = Array.from(r.f32array(4)) as [number, number, number, number];
+        f.portals.push({ plane, flags, near, far, vertices: r.f32array(pv * 3) });
       }
       break;
     }

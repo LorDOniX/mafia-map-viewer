@@ -53,7 +53,7 @@ a.btn:hover { background: #3a3a46; }
 #perfReport { font: 10px/1.35 ui-monospace, monospace; color: #9ab; white-space: pre; overflow-x: auto; margin: 4px 0; }
 button.wide { width: 100%; margin: 4px 0 6px; }
 button.on { background: #5a4a1e; border-color: #e8c37a; color: #ffd98a; }
-#walkHint, #driveHint { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(20,20,24,0.8); border: 1px solid #444;
+#walkHint, #driveHint, #rideHint { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(20,20,24,0.8); border: 1px solid #444;
   border-radius: 6px; padding: 5px 12px; font-size: 12px; color: #ddd; pointer-events: none; }
 #panel .tod { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 2px 0 8px; font-size: 13px; }
 #panel .tod button { margin-left: auto; padding: 2px 8px; font-size: 12px; }
@@ -67,8 +67,8 @@ button.on { background: #5a4a1e; border-color: #e8c37a; color: #ffd98a; }
   flex: 1;
   min-width: 0;
 }
-#driveHint { white-space: nowrap; }
-#driveSpeed { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(20,20,24,0.8); border: 1px solid #5a4a1e;
+#driveHint, #rideHint { white-space: nowrap; }
+#driveSpeed, #rideHud { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(20,20,24,0.8); border: 1px solid #5a4a1e;
   border-radius: 6px; padding: 3px 14px; font: 600 20px/1.2 ui-monospace, monospace; color: #ffd98a; pointer-events: none; }
 .drive-row { display: flex; gap: 6px; margin: 0 0 6px; }
 .drive-row button { flex: 1; white-space: nowrap; }
@@ -87,3 +87,22 @@ pre.script a.str { text-decoration: underline; cursor: pointer; }
 pre.script a.str:hover { color: #fff; }
 pre.script .num { color: #f0a070; }
 pre.script .com { color: #7a8290; font-style: italic; }
+#panel .tod-row { display: flex; align-items: center; gap: 6px; margin: -4px 0 6px; }
+#panel .tod-row input[type="range"] { flex: 1; min-width: 0; }
+#panel .tod-row b { font: 600 12px ui-monospace, monospace; color: #e8c37a; min-width: 3.2em; text-align: right; }
+#panel .tod-row button { padding: 1px 7px; font-size: 12px; }
+#todSwitchRow { font-size: 12px; margin: 0 0 8px; }
+#cutsceneBar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: min(900px, calc(100% - 340px)); text-align: center; pointer-events: none; }
+#actorSub { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); width: min(800px, calc(100% - 340px)); text-align: center; pointer-events: none; font: 600 19px/1.35 system-ui, sans-serif; color: #f3e9c6; text-shadow: 0 0 4px #000, 0 2px 3px #000; }
+body.cinema #actorSub { display: none; }
+#cutsceneSub { min-height: 1.4em; margin-bottom: 8px; font: 600 22px/1.35 system-ui, sans-serif; color: #fff; text-shadow: 0 0 4px #000, 0 2px 3px #000; }
+#cutsceneBar .cs-ctrl { display: inline-flex; gap: 8px; align-items: center; pointer-events: auto; background: rgba(20,20,24,0.75); border: 1px solid #444; border-radius: 6px; padding: 3px 10px; color: #ddd; font-size: 13px; }
+#cutsceneBar .cs-ctrl span { font-family: ui-monospace, monospace; }
+body.cinema:not(.cinema-ui) #panel, body.cinema #minimap, body.cinema #inspector, body.cinema #crosshair { display: none; }
+body.cinema::before, body.cinema::after { content: ""; position: fixed; left: 0; right: 0; height: 9vh; background: #000; pointer-events: none; z-index: 1; }
+body.cinema::before { top: 0; }
+body.cinema::after { bottom: 0; }
+body.cinema #cutsceneBar { z-index: 2; width: min(900px, calc(100% - 40px)); bottom: 2vh; }
+body.cinema.cinema-ui #cutsceneBar { width: min(900px, calc(100% - 340px)); }
+body.cinema.cinema-ui #panel { z-index: 3; }
+#rideHud { font-size: 15px; white-space: nowrap; }

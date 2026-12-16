@@ -12,8 +12,12 @@ import type { LoadedMission } from "./mission.ts";
 const STOP_TIME = 8; // s at a stop
 const GAP = 30; // m minimum distance to the vehicle in front
 
-interface Vehicle {
+export interface TransitVehicle {
   name: string;
+  /** 0 tram, 1 elevated train */
+  kind: number;
+  /** model-space bounds (for seats) */
+  box: THREE.Box3;
   from: number;
   to: number;
   dist: number;
@@ -34,14 +38,14 @@ interface Vehicle {
 }
 
 interface Fleet {
-  vehicles: Vehicle[];
+  vehicles: TransitVehicle[];
   parts: { mesh: THREE.InstancedMesh; matrix: THREE.Matrix4 }[];
 }
 
 export class Transit {
   readonly group = new THREE.Group();
   private net: LaneNet | null = null;
-  private vehicles: Vehicle[] = [];
+  private vehicles: TransitVehicle[] = [];
   private fleets: Fleet[] = [];
   running = true;
   private readonly mission: LoadedMission;
@@ -62,7 +66,8 @@ export class Transit {
     const buf = await fetchGameFile(`missions/${this.mission.name}/check.bin`);
     const net = buf ? railNet(parseCheckBin(buf)) : null;
     this.net = net && net.pos.length ? net : null;
-    const byModel = new Map<ModelTemplate, Vehicle[]>();
+    const byModel = new Map<ModelTemplate, TransitVehicle[]>();
+    const boxes = new Map<ModelTemplate, THREE.Box3>();
     const tmpPos = new THREE.Vector3();
     const objZ = new THREE.Vector3();
     for (const { tpl, placement } of vehicles) {
@@ -73,8 +78,12 @@ export class Transit {
       const accel = THREE.MathUtils.clamp(dv ? dv.getFloat32(9, true) : 4, 1, 8) * 0.25;
       tmpPos.setFromMatrixPosition(placement.matrix);
       objZ.set(0, 0, 1).transformDirection(placement.matrix);
-      const v: Vehicle = {
+      let box = boxes.get(tpl);
+      if (!box) boxes.set(tpl, (box = modelBox(tpl)));
+      const v: TransitVehicle = {
         name: placement.name,
+        kind: dv ? dv.getUint32(1, true) : 0,
+        box,
         from: -1,
         to: -1,
         dist: 0,
@@ -126,7 +135,7 @@ export class Transit {
     this.update(0);
   }
 
-  private addFleet(tpl: ModelTemplate, vehicles: Vehicle[]) {
+  private addFleet(tpl: ModelTemplate, vehicles: TransitVehicle[]) {
     const parts: Fleet["parts"] = [];
     for (const part of tpl.parts) {
       if (part.billboardAxis !== undefined) continue;
@@ -214,8 +223,60 @@ export class Transit {
     }
   }
 
+  /** vehicle by index (riding) */
+  vehicle(i: number): TransitVehicle | null {
+    return this.vehicles[i] ?? null;
+  }
+
+  /** index of the moving vehicle nearest to a mission-space point */
+  nearest(p: THREE.Vector3): number {
+    let best = -1;
+    let bestD = Infinity;
+    this.vehicles.forEach((v, i) => {
+      const d = v.pos.distanceToSquared(p) + (v.from < 0 ? 1e12 : 0);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  /** metres along the rail to the next stop (null when none within 5 km) */
+  nextStop(i: number): number | null {
+    const v = this.vehicles[i];
+    const net = this.net;
+    if (!v || !net || v.from < 0) return null;
+    const P = net.pos;
+    let d = P[v.from].distanceTo(P[v.to]) - v.dist;
+    let at = v.to;
+    for (let guard = 0; guard < 2000 && d < 5000; guard++) {
+      if (net.stop[at] && at !== v.lastStop) return Math.max(0, d);
+      const n = net.next[at];
+      if (!n.length) return null;
+      d += P[at].distanceTo(P[n[0]]);
+      at = n[0];
+    }
+    return null;
+  }
+
   dispose() {
     for (const f of this.fleets) for (const p of f.parts) p.mesh.dispose();
     this.group.removeFromParent();
   }
+}
+
+/** bounds of a model's visible parts in model space */
+function modelBox(tpl: ModelTemplate): THREE.Box3 {
+  const box = new THREE.Box3();
+  const b = new THREE.Box3();
+  for (const part of tpl.parts) {
+    if (part.billboardAxis !== undefined) continue;
+    const g = part.lods[0]?.geometry;
+    if (!g) continue;
+    g.boundingBox ?? g.computeBoundingBox();
+    box.union(b.copy(g.boundingBox!).applyMatrix4(part.matrix));
+  }
+  if (box.isEmpty()) box.set(new THREE.Vector3(-1.2, 0, -6), new THREE.Vector3(1.2, 3.2, 6));
+  return box;
 }

@@ -5,8 +5,15 @@ import { fetchGameFile, loadModel, frameLocalMatrix, type ModelTemplate, type Mo
 import { PartBatch, type PlacementInfo } from "./batches.ts";
 import { MergedChunk, isMergeable, mergeBatches } from "./merge.ts";
 import type { DoorDef } from "./doors.ts";
+import { animatedSceneParts, loadObjectAnim, loopsByItself, type AnimatedDef } from "./animated.ts";
+import type { PropDef } from "./props.ts";
 import { signalColor } from "./signals.ts";
 import { parseScene2, parseCacheBin, ObjectType, LightType, type Scene2, type SceneObject, type CacheObject } from "../formats/scene2.ts";
+import { scriptOf } from "../formats/script.ts";
+import { FrameType } from "../formats/fourds.ts";
+
+/** clock hand frames (rucky.4ds, xhodiny 4.4ds, 9hodinky.4ds) */
+export const CLOCK_HAND = /^(mala|velka|sekundova)$/i;
 
 export type LayerId = "backdrop" | "scene4ds" | "objects" | "cache";
 
@@ -39,18 +46,29 @@ export interface LoadedMission {
   fog: MissionFog | null;
   /** overall global light level in game (gamma) units, 0 = black night … 1 = full day */
   daylight: number;
+  /** the global lights in game (gamma) units, for the time-of-day slider */
+  globalLight: { ambient: number[]; ambientLight: THREE.AmbientLight; directionals: { color: number[]; light: THREE.DirectionalLight }[] };
   bounds: THREE.Box3;
   startPosition: THREE.Vector3 | null;
   info: { placements: number; uniqueModels: number; drawables: number; triangles: number };
   chunks: MergedChunk[];
   /** characters placed in scene2 (rendered animated by main, not batched) */
-  people: { tpl: ModelTemplate; placement: PlacementInfo }[];
+  /** characters (skinned human models); `script` = their own mission script (special type 27) */
+  people: { tpl: ModelTemplate; placement: PlacementInfo; script: string | null }[];
+  /** skinned models that are not people (the pump attendant's hose) – animated by pumps.ts */
+  skinnedProps: { tpl: ModelTemplate; placement: PlacementInfo }[];
   /** traffic lights (semafor.4ds): their RED / ORANGE / GREEN lamps are switched by signals.ts */
   signals: { tpl: ModelTemplate; placement: PlacementInfo }[];
   /** doors (special type 6) and drawbridge leaves (20) that are frames of scene.4ds – animated by doors.ts */
   doors: DoorDef[];
   /** trams / elevated trains (special type 8) – moved along the rails by transit.ts, not batched */
   vehicles: { tpl: ModelTemplate; placement: PlacementInfo }[];
+  /** clocks with hands, planes (special 22), railway wagons (special 30) – animated by movers.ts */
+  movers: { tpl: ModelTemplate; placement: PlacementInfo; kind: "clock" | "plane" | "wagon" }[];
+  /** models with their own looping .5ds and the scene.5ds frames – played by animated.ts */
+  animated: AnimatedDef[];
+  /** loose physical props (special 35: crates, railings, mailboxes) – props.ts */
+  props: PropDef[];
   /** music files (sounds/music/*.ogg, lower case) that the mission scripts start with stream_create */
   scriptMusic: string[];
   /** per-frame update: LOD re-bucketing (throttled internally) */
@@ -140,7 +158,13 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const placements: PlacementInfo[] = [];
   const batches: PartBatch[] = [];
   const people: LoadedMission["people"] = [];
+  const skinnedProps: LoadedMission["skinnedProps"] = [];
   const vehicles: LoadedMission["vehicles"] = [];
+  const movers: LoadedMission["movers"] = [];
+  const animated: AnimatedDef[] = [];
+  const props: PropDef[] = [];
+  const specialData = new Map(scene2.objects.filter((o) => o.specialType === 35).map((o) => [o.name, o.specialData ?? null]));
+  const actorScripts = new Map(scene2.objects.filter((o) => o.specialType === 27).map((o) => [o.name, scriptOf(o)]));
   const signals: LoadedMission["signals"] = [];
 
   const addBatches = (tpl: ModelTemplate, list: PlacementInfo[], target: THREE.Group) => {
@@ -157,6 +181,14 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   // --- scene.4ds (terrain / city base) ---
   progress("Načítám scene.4ds…", 0.05);
   const sceneTpl = await loadModel(`${base}/scene.4ds`);
+  // interior sectors of scene.4ds (frames of type Sector) and what lies in them (frame children, scene2
+  // objects parented there) – sectors.ts hides interiors nobody can see
+  const sceneFrames = new Map((sceneTpl?.raw.frames ?? []).map((f) => [f.index, f]));
+  const frameByName = new Map((sceneTpl?.raw.frames ?? []).map((f) => [f.name.toLowerCase(), f]));
+  const sectorOfFrame = (name: string): string | undefined => {
+    for (let f = frameByName.get(name.trim().toLowerCase()), d = 0; f && d < 64; f = sceneFrames.get(f.parentId), d++) if (f.type === FrameType.Sector) return f.name.toLowerCase();
+    return undefined;
+  };
   if (sceneTpl) {
     if (lightmapsEnabled()) perf.time("lightmapy", () => applyLightmaps(sceneTpl, scene2));
     else removeLightmaps(sceneTpl);
@@ -208,9 +240,18 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
       if (frame) doors.push({ name, frame, parts, data: doorData.get(name.toLowerCase())!, kind: kinds.get(name.toLowerCase()) ?? "door" });
     }
     const inDoor = new Set(doors.flatMap((d) => d.parts));
+    // frames the mission's scene.5ds moves (the steamer's paddle wheel) leave the static batches too
+    const sceneAnim = await loadObjectAnim(`${base}/scene.5ds`);
+    if (sceneAnim && loopsByItself(sceneAnim)) {
+      const parts = animatedSceneParts(sceneTpl, sceneAnim).filter((p) => !inDoor.has(p) && !hidden.has(p.name));
+      if (parts.length) {
+        animated.push({ tpl: sceneTpl, placement: null, parts, anim: sceneAnim });
+        for (const p of parts) inDoor.add(p);
+      }
+    }
     for (const part of sceneTpl.parts) {
       if (hidden.has(part.name) || inDoor.has(part)) continue;
-      const p: PlacementInfo = { source: "scene.4ds", name: part.name, model: `${base}/scene.4ds`, matrix: new THREE.Matrix4(), index: placements.length };
+      const p: PlacementInfo = { source: "scene.4ds", name: part.name, model: `${base}/scene.4ds`, matrix: new THREE.Matrix4(), index: placements.length, sector: sectorOfFrame(part.frame.name) };
       placements.push(p);
       const b = new PartBatch(sceneTpl, part, [p]);
       batches.push(b);
@@ -240,6 +281,16 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   };
   for (const o of scene2.objects) if (o.name) resolveWorld(o);
 
+  /** interior sector of a scene2 object: up its parents (scene2 objects, then scene.4ds frames) */
+  const sectorOfObject = (o: SceneObject): string | undefined => {
+    for (let cur: SceneObject | undefined = o, d = 0; cur?.parent && d < 32; d++) {
+      const pn = cur.parent.trim();
+      const next: SceneObject | undefined = byName.get(cur.parent) ?? byName.get(pn);
+      if (next && next !== cur && !(next.type === 0 && frameByName.has(pn.toLowerCase()))) cur = next;
+      else return sectorOfFrame(pn);
+    }
+    return undefined;
+  };
   const isBackdrop = (o: SceneObject): boolean => {
     for (let cur: SceneObject | undefined = o, d = 0; cur && d < 32; cur = cur.parent ? byName.get(cur.parent) : undefined, d++) {
       if (cur.parent?.toLowerCase() === "backdrop sector") return true;
@@ -268,6 +319,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
       type: o.type,
       specialType: o.specialType,
       parent: o.parent,
+      sector: sectorOfObject(o),
     });
   }
   for (const c of cache) {
@@ -286,10 +338,27 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
       done++;
       if (done % 20 === 0 || done === groups.size) progress(`Modely ${done}/${groups.size}`, 0.1 + 0.85 * (done / groups.size));
       if (!tpl) return;
+      const anim = tpl.raw.hasAnimation ? await loadObjectAnim(model.replace(/\.4ds$/i, ".5ds")) : null;
+      if (anim) {
+        // own looping animation (windmills, flames, waves…) → animated.ts draws these placements
+        const take = (list: PlacementInfo[]) =>
+          list.filter((p) => {
+            if (p.specialType === 22 || p.specialType === 30 || tpl.skin) return true; // planes, wagons, people stay
+            animated.push({ tpl, placement: p, parts: tpl.parts, anim });
+            return false;
+          });
+        g.objects = take(g.objects);
+        g.cache = take(g.cache);
+      }
       if (g.objects.length) {
         const still = g.objects.filter((p) => {
-          if (tpl.skin?.human) people.push({ tpl, placement: p });
+          if (tpl.skin?.human) people.push({ tpl, placement: p, script: actorScripts.get(p.name) ?? null });
+          else if (tpl.skin) skinnedProps.push({ tpl, placement: p });
           else if (p.specialType === 8) vehicles.push({ tpl, placement: p });
+          else if (p.specialType === 22) movers.push({ tpl, placement: p, kind: "plane" });
+          else if (p.specialType === 30) movers.push({ tpl, placement: p, kind: "wagon" });
+          else if (p.specialType === 35) props.push({ tpl, placement: p, data: specialData.get(p.name) ?? null });
+          else if (tpl.parts.some((x) => CLOCK_HAND.test(x.name))) movers.push({ tpl, placement: p, kind: "clock" });
           else return true;
           return false;
         });
@@ -398,12 +467,15 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   if (!hasGlobal) ambientSum.fill(0.75); // missions without lights (rare): neutral grey
   const lin = (c: number) => srgbToLinear(Math.min(1, Math.max(0, c)));
   const ambientLin = ambientSum.map(lin);
-  lights.push(new THREE.AmbientLight(new THREE.Color(...(ambientLin as [number, number, number])), Math.PI));
+  const ambientLight = new THREE.AmbientLight(new THREE.Color(...(ambientLin as [number, number, number])), Math.PI);
+  lights.push(ambientLight);
+  const globalLight: LoadedMission["globalLight"] = { ambient: [...ambientSum], ambientLight, directionals: [] };
   for (const d of directionals) {
     const c = d.color.map((v, i) => Math.max(0, lin(ambientSum[i] + v) - ambientLin[i])) as [number, number, number];
     const dl = new THREE.DirectionalLight(new THREE.Color(...c), Math.PI);
     dl.position.copy(d.dir.multiplyScalar(-1000));
     lights.push(dl);
+    globalLight.directionals.push({ color: d.color, light: dl });
   }
   // brightness of the scene (gamma, 0..1) for the night look: lamp glows, window lights, sky
   const daylight = Math.min(1, (ambientSum[0] + ambientSum[1] + ambientSum[2]) / 3 + Math.max(0, ...directionals.map((d) => (d.color[0] + d.color[1] + d.color[2]) / 3)));
@@ -487,7 +559,11 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   return {
     chunks,
     people,
+    skinnedProps,
     vehicles,
+    movers,
+    animated,
+    props,
     scriptMusic,
     doors,
     signals,
@@ -505,6 +581,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     localLights,
     fog,
     daylight,
+    globalLight,
     bounds,
     startPosition,
     info,

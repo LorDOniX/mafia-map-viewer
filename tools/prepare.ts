@@ -6,8 +6,9 @@
 //   MAFIA_DIR="D:\Games\Mafia" npm run data
 //
 // Steps (each one skips work that is already done):
-//   1. extract the DTA archives the viewer needs (A1 missions, A2 models, A4 animations, A6 textures,
-//      a8 patch on top, from A0 only the sounds the missions use, AB music)
+//   1. extract the DTA archives the viewer needs (A1 missions, A2 models, A4 + AC + A3 animations, A6 textures,
+//      a8 patch on top, from A0 only the sounds the missions and cars use, AB music,
+//      AA vehicle tables + subtitles, A7/A5 cut-scenes)
 //      into <game>/extracted
 //   2. merge with loose game files (maps/, models/, missions/ in the game folder win, like in the game)
 //      into <game>/viewer-data with lower-case names (hard links where possible → no extra disk space)
@@ -20,13 +21,17 @@
 //   viewer-data/missions/<mission>/scene2.bin      objects, lights, hierarchy
 //                                 /cache.bin       static buildings
 //                                 /scene.4ds       terrain + city base
+//                                 /scene.5ds       animated scene frames (9 missions)
 //                                 /check.bin       AI paths (walkers, cars)
 //                                 /road.bin        crossroads
 //                                 /tree.klz        collisions
-//   viewer-data/models/<name>.4ds                  all models
-//   viewer-data/anims/<name>.5ds                   character animations (standing pose for people)
+//   viewer-data/models/<name>.4ds / .5ds           all models (+ the looping animation of 33 of them)
+//   viewer-data/anims/<name>.5ds / .tck            character animations (A4, AC, A3) + their root-motion tracks
 //   viewer-data/sounds/<name>.wav                  ambient sounds placed in the missions (A0)
 //   viewer-data/sounds/music/<name>.ogg            music (AB)
+//   viewer-data/tables/vehicles.bin, carindex.def  drivable cars: engine sounds, gearbox, names (AA)
+//   viewer-data/tables/textdb_cz.def               subtitles (AA)
+//   viewer-data/records/*.rep, diff/*.chg          cut-scenes (A7, A5)
 //   viewer-data/maps/<name>.bmp / .tga             original textures (fallback, previews, glTF export)
 //   viewer-data/maps/<name>.btx / .ck.btx          GPU-ready textures
 //
@@ -39,6 +44,8 @@ import { encodeBtx } from "../src/formats/btx.ts";
 import { parse4DS, MtlFlag } from "../src/formats/fourds.ts";
 import { parseScene2, parseCacheBin, ObjectType } from "../src/formats/scene2.ts";
 import { parseDoorData } from "../src/world/doors.ts";
+import { parseVehicles, vehicleSoundFiles } from "../src/formats/vehicles.ts";
+import { parseChg, parseRep, chgSoundFiles } from "../src/formats/cutscene.ts";
 
 const gameDir = resolve(process.env.MAFIA_DIR ?? "..");
 const extracted = resolve(process.env.MAFIA_EXTRACTED ?? join(gameDir, "extracted"));
@@ -47,7 +54,7 @@ const oldBaked = join(gameDir, "baked"); // output of the earlier `npm run bake`
 const secIdx = process.argv.indexOf("--seconds");
 const deadline = secIdx > 0 ? Date.now() + Number(process.argv[secIdx + 1]) * 1000 : Infinity;
 const t0 = Date.now();
-const MISSION_FILES = ["scene2.bin", "cache.bin", "scene.4ds", "check.bin", "road.bin", "tree.klz"];
+const MISSION_FILES = ["scene2.bin", "cache.bin", "scene.4ds", "scene.5ds", "check.bin", "road.bin", "tree.klz"];
 
 const list = (dir: string) => {
   try {
@@ -109,6 +116,26 @@ if (!stopped && !existsSync(animsMarker) && !timeUp()) {
     writeFileSync(animsMarker, new Date().toISOString());
   } else console.warn(`  ! a4.dta (animace) nenalezen – postavy zůstanou v T-póze`);
 }
+// AC.dta = further 744 animations (cut-scene breathing, interiors…); A4 keeps priority for the 77 shared names
+const animsAcMarker = join(extracted, ".anims-ac-done");
+if (!stopped && !existsSync(animsAcMarker) && !timeUp()) {
+  const ac = findArchive("ac.dta");
+  if (ac) {
+    console.log("  rozbaluji další animace (AC)…");
+    extractArchive(ac, extracted, "anims/");
+    writeFileSync(animsAcMarker, new Date().toISOString());
+  }
+}
+// A3.dta = 169 cut-scene animations (record*.rep: "!M3_B_TommyPrichod", "13btomi 001", "15g_loko01"…)
+const animsA3Marker = join(extracted, ".anims-a3-done");
+if (!stopped && !existsSync(animsA3Marker) && !timeUp()) {
+  const a3 = findArchive("a3.dta");
+  if (a3) {
+    console.log("  rozbaluji animace cut-scén (A3)…");
+    extractArchive(a3, extracted, "anims/");
+    writeFileSync(animsA3Marker, new Date().toISOString());
+  }
+}
 
 // ambient sounds (A0, ~1 GB in total) → only the ones the missions place in the world
 const soundsMarker = join(extracted, ".sounds-v2-done"); // v2: + door sounds
@@ -149,6 +176,75 @@ if (!stopped && !existsSync(musicMarker) && !timeUp()) {
   } else console.warn(`  ! ab.dta (hudba) nenalezen – mapa zůstane bez hudby`);
 }
 
+// drivable cars: tables/vehicles.bin + carindex.def (AA) and the engine / crash sounds they name (A0, ~30 MB)
+const carsMarker = join(extracted, ".cars-done");
+if (!stopped && !existsSync(carsMarker) && !timeUp()) {
+  const aa = findArchive("aa.dta");
+  const a0 = findArchive("a0.dta");
+  if (aa && a0) {
+    console.log("  rozbaluji tabulky aut (AA) a zvuky motorů (A0)…");
+    extractArchive(aa, extracted, (n) => n === "tables/vehicles.bin" || n === "tables/carindex.def", true);
+    try {
+      const defs = parseVehicles(ab(readFileSync(join(extracted, "tables", "vehicles.bin"))));
+      const wanted = new Set([...vehicleSoundFiles(defs)].map((f) => `sounds/${f}`));
+      extractArchive(a0, extracted, (n) => wanted.has(n));
+      writeFileSync(carsMarker, new Date().toISOString());
+    } catch (e) {
+      console.warn(`  ! tables/vehicles.bin nejde přečíst (${(e as Error).message}) – auta pojedou bez zvuku`);
+    }
+  } else console.warn(`  ! aa.dta / a0.dta nenalezen – auta pojedou bez zvuku motoru`);
+}
+
+// tram sounds (rolling loop, bell, brakes) – used by the engine itself, no table names them
+const tramMarker = join(extracted, ".tram-sounds-done");
+if (!stopped && !existsSync(tramMarker) && !timeUp()) {
+  const a0 = findArchive("a0.dta");
+  if (a0) {
+    extractArchive(a0, extracted, (n) => /^sounds\/tram[0-9.]+\.wav$/.test(n));
+    writeFileSync(tramMarker, new Date().toISOString());
+  }
+}
+// plane engine + UFO hum (movers.ts)
+const planeMarker = join(extracted, ".plane-sounds-done");
+if (!stopped && !existsSync(planeMarker) && !timeUp()) {
+  const a0 = findArchive("a0.dta");
+  if (a0) {
+    extractArchive(a0, extracted, (n) => n === "sounds/16b_letadlo.wav" || n === "sounds/ufo_1.wav");
+    writeFileSync(planeMarker, new Date().toISOString());
+  }
+}
+
+// cut-scenes: records/*.rep (A7), diff/*.chg (A5), subtitles tables/textdb_cz.def (AA) + their sounds (A0)
+const cutMarker = join(extracted, ".cutscenes-done");
+if (!stopped && !existsSync(cutMarker) && !timeUp()) {
+  const a7 = findArchive("a7.dta");
+  const a5 = findArchive("a5.dta");
+  const aa = findArchive("aa.dta");
+  const a0 = findArchive("a0.dta");
+  if (a7 && a5 && a0) {
+    console.log("  rozbaluji cutscény (A7 záznamy, A5 změny scény, titulky z AA) a jejich zvuky (A0)…");
+    extractArchive(a7, extracted, "records/");
+    extractArchive(a5, extracted, "diff/");
+    if (aa) extractArchive(aa, extracted, (n) => n === "tables/textdb_cz.def", true);
+    const wanted = new Set<string>();
+    for (const f of list(join(extracted, "diff")))
+      try {
+        for (const w of chgSoundFiles(parseChg(ab(readFileSync(join(extracted, "diff", f)))))) wanted.add(`sounds/${w}`);
+      } catch {
+        /* broken file – the viewer reports it */
+      }
+    for (const f of list(join(extracted, "records")))
+      try {
+        for (const e of parseRep(ab(readFileSync(join(extracted, "records", f)))).sounds)
+          if (/^fmv /i.test(e.name)) wanted.add(`sounds/${e.name.slice(4).toLowerCase()}.wav`);
+      } catch {
+        /* see above */
+      }
+    extractArchive(a0, extracted, (n) => wanted.has(n));
+    writeFileSync(cutMarker, new Date().toISOString());
+  } else console.warn(`  ! a7.dta / a5.dta nenalezen – cutscény nepůjdou přehrát`);
+}
+
 // ---------- 2. merge loose + extracted into viewer-data ----------
 const roots = [gameDir, extracted]; // first hit wins
 const sources = {
@@ -159,7 +255,7 @@ const sources = {
   sounds: new Map<string, string>(),
   music: new Map<string, string>(),
 };
-const EXT = { models: [".4ds"], maps: [".bmp", ".tga"], anims: [".5ds"], sounds: [".wav"] } as const;
+const EXT = { models: [".4ds", ".5ds"], maps: [".bmp", ".tga"], anims: [".5ds", ".tck"], sounds: [".wav"] } as const;
 for (const root of roots) {
   for (const dir of list(root)) {
     const d = dir.toLowerCase();
@@ -264,6 +360,27 @@ if (!stopped) {
       if (timeUp()) break;
     }
     process.stdout.write("\n");
+  }
+  // vehicle tables (engine sounds, gearbox, car names)
+  const tables = new Map<string, string>();
+  for (const root of roots) {
+    const tdir = list(root).find((d) => d.toLowerCase() === "tables");
+    for (const n of tdir ? list(join(root, tdir)) : []) {
+      const l = n.toLowerCase();
+      if ((l === "vehicles.bin" || l === "carindex.def" || l === "textdb_cz.def") && !tables.has(l)) tables.set(l, join(root, tdir!, n));
+    }
+  }
+  if (tables.size) mkdirSync(join(out, "tables"), { recursive: true });
+  for (const [l, src] of tables) place(src, join(out, "tables", l));
+  // cut-scene recordings + scene changes
+  for (const [dir, ext] of [["records", ".rep"], ["diff", ".chg"]]) {
+    const files = new Map<string, string>();
+    for (const root of roots) {
+      const d = list(root).find((x) => x.toLowerCase() === dir);
+      for (const n of d ? list(join(root, d)) : []) if (n.toLowerCase().endsWith(ext) && !files.has(n.toLowerCase())) files.set(n.toLowerCase(), join(root, d!, n));
+    }
+    if (files.size) mkdirSync(join(out, dir), { recursive: true });
+    for (const [l, src] of files) place(src, join(out, dir, l));
   }
   console.log(`  ${linked} propojeno, ${copied} zkopírováno (${secs()})`);
   if (timeUp()) stop("slučování");

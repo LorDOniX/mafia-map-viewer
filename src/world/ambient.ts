@@ -2,10 +2,14 @@
 // Model lists come from the mission's own setup objects in scene2.bin (special type 18 = pedestrians,
 // 12 = traffic). Pedestrians walk the check.bin walkway graph (type 1), cars drive the road.bin road
 // network (crossroads + waypoint chains, see lanes.ts). The check.bin type 4/8 "lanes" are tram rails
-// (transit.ts). About two thirds of the pedestrians walk, the rest stand and idle.
+// (transit.ts). About two thirds of the pedestrians walk; of the rest about half stand in small talking
+// groups, some smoke, the others idle; benches near the centre get people sitting on them (behaviours.ts).
+// The player's car scares them: they jump aside, or get knocked down, then run off (reactions.ts).
 import * as THREE from "three";
 import { fetchGameFile, loadModel, type ModelTemplate } from "./assets.ts";
 import { Character, loadClip, measureGait, type CharacterClip } from "./characters.ts";
+import { Performer, benchSitter, loadBehaviourClips, talkingGroup } from "./behaviours.ts";
+import { Reaction, dodgeReaction, hitReaction, loadReactionClips, type ReactionClips } from "./reactions.ts";
 import { parseCheckBin, parseRoadBin, type CheckPoint } from "../formats/navigation.ts";
 import { roadNet, type LaneNet } from "./lanes.ts";
 import { Light, type TrafficSignals } from "./signals.ts";
@@ -45,6 +49,11 @@ export function parseAmbientDefs(mission: LoadedMission): AmbientDefs {
 }
 
 const IDLE_ANIMS = ["stuj", "nuda01", "nuda02", "nuda03"];
+/** benches people sit on: seat x offsets along the bench, seat point (model space) and facing */
+const BENCHES = [
+  { model: /@lav01\.4ds$/, seats: [-0.45, 0.45], y: 0, z: -0.15, yaw: 0 },
+  { model: /xlavicka\.4ds$/, seats: [-0.45, 0.45], y: 0, z: -0.15, yaw: 0 },
+];
 const WALK_ANIMS = { male: "walk1", female: "walk woman1" };
 
 interface Car {
@@ -111,6 +120,20 @@ export class AmbientLife {
   private cars: Car[] = [];
   private carModels: CarModel[] = [];
   private idlers: Character[] = [];
+  private performers: Performer[] = [];
+  /** share of the benches near the centre that get people */
+  benchShare = 0.55;
+  /** the player's car in mission space (set by main every frame) – people get out of its way */
+  playerCar: { pos: THREE.Vector3; dir: THREE.Vector3; speed: number; half: number } | null = null;
+  private reactions: Reaction[] = [];
+  /** people who decided not to jump (they get hit or the car stops) */
+  private frozen = new WeakSet<Character>();
+  private reactionClips: ReactionClips | null = null;
+  /** people knocked down since the last call of takeHits() */
+  private hits = 0;
+  /** people knocked down / jumped aside since the spawn */
+  knocked = 0;
+  dodged = 0;
 
   constructor(mission: LoadedMission) {
     this.mission = mission;
@@ -135,8 +158,13 @@ export class AmbientLife {
   clear() {
     for (const w of this.walkers) w.ch.dispose();
     for (const c of this.idlers) c.dispose();
+    for (const p of this.performers) p.ch.dispose();
+    for (const r of this.reactions) r.ch.dispose();
+    this.reactions = [];
+    this.knocked = this.dodged = 0;
     this.walkers = [];
     this.idlers = [];
+    this.performers = [];
     this.cars = [];
     this.carModels = [];
     for (const c of [...this.group.children]) {
@@ -219,6 +247,11 @@ export class AmbientLife {
     };
     let walking = 0;
     let peds = 0;
+    let talking = 0;
+    let sitting = 0;
+    const [beh, reactionClips] = await Promise.all([loadBehaviourClips(), loadReactionClips()]);
+    this.reactionClips = reactionClips;
+    const humans = pedestrians.filter((x) => x.tpl.skin?.human).map((x) => x.tpl);
     if (pedestrians.length) {
       const cand = near(1).sort(() => rand() - 0.5);
       for (const i of cand) {
@@ -243,15 +276,63 @@ export class AmbientLife {
           this.walkers.push(w);
           this.placeWalker(w, 0);
           walking++;
+        } else if (beh.talk.length && rand() < 0.55) {
+          // a small group talking, facing each other around the walkway point
+          const size = Math.min(2 + Math.floor(rand() * 2), Math.max(2, pedCount - peds + 1));
+          const scripts = talkingGroup(size, beh, rand);
+          const a0 = rand() * Math.PI * 2;
+          const r = size === 2 ? 0.55 : 0.7;
+          for (let k = 0; k < size; k++) {
+            const who = k === 0 ? ch : new Character(humans.length ? pick(humans) : tpl);
+            if (k > 0) {
+              this.group.add(who.root);
+              peds++;
+            }
+            const a = a0 + (k / size) * Math.PI * 2 + (rand() - 0.5) * 0.3;
+            who.root.position.set(p[0] + Math.sin(a) * r, p[1], p[2] + Math.cos(a) * r);
+            who.root.rotation.y = a + Math.PI + (rand() - 0.5) * 0.25; // face the middle
+            this.performers.push(new Performer(who, scripts[k], rand() * 1.5));
+          }
+          talking += size;
         } else {
           const o = ch.root;
           o.position.set(p[0] + (rand() - 0.5) * 1.2, p[1], p[2] + (rand() - 0.5) * 1.2);
           o.rotation.y = heading(i, 1) + (rand() < 0.5 ? Math.PI : 0) + (rand() - 0.5);
-          if (idleClips.length) ch.play(pick(idleClips), rand(), 0.9 + rand() * 0.2);
+          const smoke = beh.smoke && rand() < 0.2 ? beh.smoke : null;
+          if (smoke) ch.play(smoke, rand());
+          else if (idleClips.length) ch.play(pick(idleClips), rand(), 0.9 + rand() * 0.2);
           this.idlers.push(ch);
         }
       }
     }
+    // people on benches (cache.bin / scene2 benches near the centre)
+    if (humans.length && beh.sit) {
+      const seen = new Set<number>();
+      for (const b of this.mission.batches)
+        for (const pl of b.placements) {
+          if (seen.has(pl.index)) continue;
+          seen.add(pl.index);
+          const bench = BENCHES.find((x) => x.model.test(pl.model));
+          if (!bench) continue;
+          const bp = new THREE.Vector3().setFromMatrixPosition(pl.matrix);
+          if ((bp.x - centerLocal.x) ** 2 + (bp.z - centerLocal.z) ** 2 > r2 || Math.abs(bp.y - centerLocal.y) > 250) continue;
+          if (rand() > this.benchShare) continue;
+          const seats = bench.seats.filter(() => rand() < 0.6);
+          if (!seats.length) seats.push(bench.seats[Math.floor(rand() * bench.seats.length)]);
+          for (const x of seats) {
+            const ch = new Character(pick(humans));
+            this.group.add(ch.root);
+            const m = new THREE.Matrix4().makeTranslation(x + (rand() - 0.5) * 0.1, bench.y, bench.z).premultiply(pl.matrix);
+            const q = new THREE.Quaternion();
+            m.decompose(ch.root.position, q, new THREE.Vector3());
+            ch.root.quaternion.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), bench.yaw));
+            ch.root.scale.set(1, 1, 1);
+            this.performers.push(new Performer(ch, benchSitter(beh, rand), rand() * 4));
+            sitting++;
+          }
+        }
+    }
+
     let nCars = 0;
     const carsByModel = new Map<ModelTemplate, Car[]>();
     if (cars.length && roads) {
@@ -283,7 +364,8 @@ export class AmbientLife {
     for (const [tpl, list] of carsByModel) this.addCarModel(tpl, list);
 
     for (const [tpl, mats] of byModel) this.addInstances(tpl, mats);
-    return `${peds} chodců (${walking} chodí) a ${nCars} jezdících aut v okruhu ${radius} m`;
+    const extra = [talking && `${talking} si povídá`, sitting && `${sitting} sedí na lavičkách`].filter(Boolean).join(", ");
+    return `${peds + sitting} chodců (${walking} chodí${extra ? `, ${extra}` : ""}) a ${nCars} jezdících aut v okruhu ${radius} m`;
   }
 
   /** walkway neighbours of a point, without going straight back if there is another way */
@@ -440,7 +522,7 @@ export class AmbientLife {
 
   /** per-frame animation + walking + driving */
   update(dt: number) {
-    if (!this.walkers.length && !this.idlers.length && !this.cars.length) return;
+    if (!this.walkers.length && !this.idlers.length && !this.cars.length && !this.performers.length && !this.reactions.length) return;
     dt = Math.min(dt, 0.1);
     if (this.cars.length) this.driveCars(dt);
     const pts = this.points ?? [];
@@ -460,6 +542,82 @@ export class AmbientLife {
       w.ch.update(dt);
     }
     for (const c of this.idlers) c.update(dt);
+    for (const p of this.performers) p.update(dt);
+    if (this.playerCar && this.reactionClips) this.react();
+    for (const r of this.reactions) {
+      r.update(dt);
+      if (r.done) {
+        // stays where it ended up
+        if (this.reactionClips?.idle) r.ch.play(this.reactionClips.idle, Math.random());
+        this.idlers.push(r.ch);
+      }
+    }
+    if (this.reactions.some((r) => r.done)) this.reactions = this.reactions.filter((r) => !r.done);
+  }
+
+  /** the moving traffic (model + mission-space matrix), for the car lights at night */
+  get movingCars(): readonly { tpl: ModelTemplate; matrix: THREE.Matrix4 }[] {
+    return this.cars;
+  }
+
+  /** how many people the car knocked down since the last call */
+  takeHits(): number {
+    const h = this.hits;
+    this.hits = 0;
+    return h;
+  }
+
+  /** people in the way of the player's car jump aside or get hit */
+  private react() {
+    const car = this.playerCar!;
+    const clips = this.reactionClips!;
+    const speed = Math.abs(car.speed);
+    if (speed < 2) return;
+    const dir = _dir.copy(car.dir).multiplyScalar(Math.sign(car.speed) || 1);
+    const ahead = car.half + speed * 1.2 + 2;
+    const check = (ch: Character): Reaction | null => {
+      const p = ch.root.position;
+      const dx = p.x - car.pos.x;
+      const dz = p.z - car.pos.z;
+      if (dx * dx + dz * dz > (ahead + 3) ** 2 || Math.abs(p.y - car.pos.y) > 2.5) return null;
+      const along = dx * dir.x + dz * dir.z;
+      const lat = Math.abs(dx * dir.z - dz * dir.x);
+      if (along > -car.half && along < car.half + 0.5 && lat < 1.15) {
+        this.hits++;
+        this.knocked++;
+        return hitReaction(ch, clips, car.pos, dir, Math.random);
+      }
+      // coming at them: most jump aside in time, the rest stand frozen until the car arrives
+      if (along > car.half && along < ahead && lat < 2.3 && !this.frozen.has(ch)) {
+        if (Math.random() < 0.85) {
+          this.dodged++;
+          return dodgeReaction(ch, clips, car.pos, dir, Math.random);
+        }
+        this.frozen.add(ch);
+      }
+      return null;
+    };
+    for (let i = this.walkers.length - 1; i >= 0; i--) {
+      const r = check(this.walkers[i].ch);
+      if (r) {
+        this.walkers.splice(i, 1);
+        this.reactions.push(r);
+      }
+    }
+    for (let i = this.idlers.length - 1; i >= 0; i--) {
+      const r = check(this.idlers[i]);
+      if (r) {
+        this.idlers.splice(i, 1);
+        this.reactions.push(r);
+      }
+    }
+    for (let i = this.performers.length - 1; i >= 0; i--) {
+      const r = check(this.performers[i].ch);
+      if (r) {
+        this.performers.splice(i, 1);
+        this.reactions.push(r);
+      }
+    }
   }
 
   private addInstances(tpl: ModelTemplate, mats: THREE.Matrix4[]) {
@@ -477,3 +635,5 @@ export class AmbientLife {
     }
   }
 }
+
+const _dir = new THREE.Vector3();

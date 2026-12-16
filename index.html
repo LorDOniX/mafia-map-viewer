@@ -10,7 +10,18 @@
     <div id="app"></div>
     <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · F = zpět k létání</div>
     <div id="driveSpeed" hidden>0 km/h</div>
-    <div id="driveHint" hidden>W plyn · S brzda/couvání · A D zatáčení · mezerník ruční brzda · R na kola · V vystoupit</div>
+    <div id="actorSub"></div>
+    <div id="cutsceneBar" hidden>
+      <div id="cutsceneSub"></div>
+      <div class="cs-ctrl"><b id="cutsceneName"></b> <span id="cutsceneTime"></span>
+        <button id="cutscenePause" title="pauza (mezerník)">⏸</button>
+        <button id="cutsceneRestart" title="od začátku">⟲</button>
+        <button id="cutscenePanel" title="ukázat / skrýt panel (Tab)">☰</button>
+        <button id="cutsceneStop" title="ukončit (Esc)">⏹ konec</button></div>
+    </div>
+    <div id="rideHud" hidden></div>
+    <div id="rideHint" hidden>myš rozhlížení · C jiné místo · N další vůz · T vystoupit</div>
+    <div id="driveHint" hidden>W plyn · S brzda/couvání · A D zatáčení · mezerník ruční brzda · H klakson · R na kola · O oprava · V vystoupit</div>
     <aside id="panel">
       <h1>Lost Heaven viewer <a href="models.html" target="_blank" title="prohlížečka jednotlivých modelů">modely ↗</a></h1>
       <label>Mise
@@ -19,10 +30,22 @@
       <div id="timeOfDay" class="tod">Denní doba: <b id="todLabel">–</b>
         <button id="dayNight" hidden title="Stejná mapa ve druhé denní době (kamera zůstane na místě)"></button>
       </div>
+      <div class="tod-row">
+        <button id="todPlay" title="Pustit čas (celý den za 2 minuty)">▶</button>
+        <input id="hour" type="range" min="0" max="24" step="0.1" value="12" title="Čas dne" />
+        <b id="hourLabel">12:00</b>
+        <button id="todReset" title="Čas, ve kterém je mise uložená ve hře">výchozí</button>
+      </div>
+      <label id="todSwitchRow" hidden title="Rozsvícená okna a noční stíny jsou jen v noční verzi mapy – při puštění posuvníku v noci (ve dne) se načte druhá verze"><input type="checkbox" id="todSwitch" checked /> přepínat denní / noční verzi mapy (rozsvícená okna)</label>
       <button id="walkBtn" class="wide" title="Spadneš z místa kamery na zem a chodíš (F)">Chodit po mapě (F)</button>
       <div class="drive-row">
         <button id="driveBtn" title="Auto se objeví před tebou (při chůzi) nebo na zemi pod kamerou (V)">Řídit auto (V)</button>
-        <select id="carModel" title="model auta (auta z provozu mise)"></select>
+        <select id="carModel" title="auto: nahoře auta z provozu mise, pod nimi všechna auta hry (rychlost, převodovka a zvuk motoru podle tables/vehicles.bin)"></select>
+      </div>
+      <button id="rideBtn" class="wide" hidden title="Nastoupíš do nejbližší tramvaje / vlaku nadzemky a vezeš se (T)">Svézt se tramvají (T)</button>
+      <div class="drive-row" id="cutsceneRow" hidden>
+        <button id="cutscenePlay" title="Přehraje cutscénu, kterou spouští skript mise (records/*.rep + diff/*.chg): kamera, postavy, zvuky, titulky">▶ Cutscéna</button>
+        <select id="cutsceneSelect" title="cutscény ze skriptů mise"></select>
       </div>
       <label>Dohled <span id="farValue"></span>
         <input id="far" type="range" min="100" max="5000" step="50" value="1500" />
@@ -40,6 +63,7 @@
         <label><input type="checkbox" id="lay-glows" checked /> záře lamp (glow)</label>
         <label><input type="checkbox" id="lamps" checked /> světla lamp (nejbližších 16)</label>
         <label><input type="checkbox" id="useLightmaps" checked /> lightmapy (stíny ze hry)</label>
+        <label title="Interiéry (sektory scene.4ds) se kreslí, jen když jsou vidět dveřmi / okny (portály); zevnitř místnosti bez výhledu ven se skryje celé město"><input type="checkbox" id="sectorCulling" checked /> sektory a portály (výkon)</label>
         <label title="Řeky, továrny, klaksony, ruch čtvrtí – zvuky rozmístěné v misi (A0.dta)"><input type="checkbox" id="sounds" /> zvuky prostředí <small id="soundInfo"></small></label>
         <input id="soundVol" type="range" min="0" max="1" step="0.05" value="0.8" title="hlasitost zvuků" />
         <label title="Hudba z AB.dta: ve městě podle čtvrti (zóny city_music_*), jinde skladba ze skriptu mise"><input type="checkbox" id="music" /> hudba <small id="musicInfo"></small></label>
@@ -61,6 +85,12 @@
           <button id="ambientClear">Odebrat</button>
         </div>
         <button id="bridges" class="wide" hidden title="Zvedací mosty přes řeku (scene2 speciální typ 20)">Zvednout mosty</button>
+        <div class="drive-row" id="planesRow" hidden>
+          <button id="planesBtn" title="Letadla mise (scene2 speciální typ 22) vzlétnou a létají po vzdušné trase z check.bin">Vzlétnout letadla</button>
+          <button id="planeFollow" title="Kamera letí za letadlem (Esc nebo pohyb WASD ukončí)">Sledovat</button>
+        </div>
+        <label title="V noci svítí autům v provozu i tvému autu přední a zadní světla, před auty je na silnici kužel světla"><input type="checkbox" id="carLights" checked /> světla aut v noci</label>
+        <label title="Postavy umístěné v misi (scene2 speciální typ 27) dělají, co jim předepisuje jejich skript: chodí po bodech, kouří, povídají si (titulky)…"><input type="checkbox" id="scriptActors" checked /> postavy mise hrají podle skriptů</label>
         <div id="ambientStatus" class="hint"></div>
       </fieldset>
       <fieldset>

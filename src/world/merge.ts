@@ -25,6 +25,8 @@ interface Range {
 export class MergedChunk {
   readonly mesh: THREE.Mesh;
   readonly ranges: Range[];
+  /** interior sector of all its placements, undefined = outdoors */
+  sector?: string;
   private readonly fullIndex: Uint32Array;
   private hiddenKey = "";
 
@@ -89,6 +91,7 @@ interface Bucket {
   items: { batch: PartBatch; instance: number; geometry: THREE.BufferGeometry; group: THREE.GeometryGroup; matrix: THREE.Matrix4 }[];
   vertexCount: number;
   indexCount: number;
+  sector?: string;
 }
 
 /** Can this batch be merged? */
@@ -125,9 +128,11 @@ export function mergeBatches(batches: PartBatch[], layer: THREE.Group): MergedCh
         if (!material) continue;
         let id = matIds.get(material);
         if (id === undefined) matIds.set(material, (id = matIds.size));
-        const key = `${cell}|${id}`;
+        // interiors (sectors) get their own chunks, so sectors.ts can hide them as a whole
+        const sector = b.placements[i].sector;
+        const key = `${cell}|${sector ?? ""}|${id}`;
         let bucket = buckets.get(key);
-        if (!bucket) buckets.set(key, (bucket = { material, items: [], vertexCount: 0, indexCount: 0 }));
+        if (!bucket) buckets.set(key, (bucket = { material, items: [], vertexCount: 0, indexCount: 0, sector }));
         bucket.items.push({ batch: b, instance: i, geometry: g, group, matrix });
         bucket.indexCount += group.count;
       }
@@ -193,6 +198,7 @@ export function mergeBatches(batches: PartBatch[], layer: THREE.Group): MergedCh
       ranges,
       Object.fromEntries(extraNames.map((n) => [n, { array: new Float32Array(extra[n]), size: n === "color" ? 3 : 2 }])),
     );
+    chunk.sector = bucket.sector;
     layer.add(chunk.mesh);
     chunks.push(chunk);
   }

@@ -21,7 +21,7 @@ npm run dev         # otevře http://localhost:5173/#freeride
 
 Ze vstupních dat hry nachystá složku `../viewer-data`, ze které pak prohlížečka čte (nic jiného nepotřebuje):
 
-1. rozbalí potřebné DTA archivy (A1 mise, A2 modely, A4 animace postav, A6 textury, z A0 jen zvuky použité v misích, z AB hudbu, a8 oficiální patch navrch) do `../extracted`
+1. rozbalí potřebné DTA archivy (A1 mise, A2 modely, A4 + AC animace postav, A5 změny scény a A7 záznamy cutscén, A6 textury, z A0 jen zvuky použité v misích, cutscénách, zvuky aut, tramvají a letadel, z AA tabulky aut a titulky, z AB hudbu, a8 oficiální patch navrch) do `../extracted`
 2. sloučí je s volnými soubory hry (`maps/`, `models/`, `missions/` v herní složce mají přednost, stejně jako ve hře – fungují tak i mody); jména malými písmeny, soubory jako hardlinky (nezabírají místo navíc)
 3. upeče textury pro GPU: BMP → BC1/DXT1 s mipmapami (`.btx`, `.ck.btx` pro průhlednou barvu)
 4. zkontroluje závislosti všech misí a zapíše `manifest.json` a `report.txt` (co kde chybí)
@@ -32,6 +32,9 @@ viewer-data/
   missions/<mise>/scene2.bin, cache.bin, scene.4ds, check.bin, road.bin, tree.klz
   models/*.4ds
   maps/*.bmp + *.btx / *.ck.btx
+  sounds/*.wav, sounds/music/*.ogg
+  tables/vehicles.bin, carindex.def, textdb_cz.def
+  records/*.rep, diff/*.chg              cutscény (záznamy pohybu + objekty, které přidávají)
 ```
 
 Každý krok přeskakuje hotovou práci; po změně herních souborů nebo modů stačí spustit znovu. `-- --seconds 150` omezí dobu běhu. Jakmile `viewer-data/manifest.json` existuje, dev server čte jen odtud (po přípravě dat restartuj `npm run dev`); bez něj čte postaru z herní složky a `extracted/`.
@@ -49,14 +52,35 @@ Misi lze zvolit vlevo nahoře nebo v URL (`#mise08-mesto`). V konzoli je k dispo
 
 **Chůze:** tlačítko „Chodit po mapě“ nebo F – spadneš z místa kamery na zem a chodíš (WASD, Shift běh, mezerník skok, myš rozhlížení). Kolize jsou herní data z `tree.klz` (zem, zdi, boxy budov, sloupy), takže nejde projít zdí ani propadnout pod zem; F vrátí létání.
 
-**Auto:** tlačítko „Řídit auto“ nebo V – auto (vybrané z provozu mise) se objeví před tebou, nebo na zemi pod kamerou. W plyn, S brzda a couvání, A/D zatáčení, mezerník ruční brzda, R zpět na kola; kamera jede za autem, myší se dá rozhlédnout. V vystoupí, auto zůstane stát a do 10 m se do něj dá znovu nastoupit.
+**Auto:** tlačítko „Řídit auto“ nebo V – auto se objeví před tebou, nebo na zemi pod kamerou. Výběr: nahoře auta z provozu mise, pod nimi všechna auta hry (jména z `tables/carindex.def`). W plyn, S brzda a couvání, A/D zatáčení, mezerník ruční brzda, H klakson, R zpět na kola, O oprava; kamera jede za autem, myší se dá rozhlédnout. V vystoupí, auto zůstane stát a do 10 m se do něj dá znovu nastoupit.
+Rychlost, zrychlení a počet rychlostních stupňů podle výkonu a hmotnosti z `tables/vehicles.bin`; zvuk motoru (se zapnutými zvuky) skládá vrstvy smyček podle otáček jako hra – zvlášť pod plynem, bez plynu a při couvání, volnoběh, řazení, pískání pneumatik, nárazy, sklo. Nárazy promáčknou karoserii v místě nárazu, rozbijí okna a světla; od 50 % poškození se z motoru kouří a auto ztrácí výkon, na 100 % motor odejde.
+
+**Tramvaj / nadzemka:** tlačítko „Svézt se tramvají“ nebo T – nastoupíš do nejbližší tramvaje nebo vlaku nadzemky a vezeš se po kolejích, zastavuje na zastávkách. C přepíná místo (vpředu, u okna, vzadu, zvenku), N přestoupí do dalšího vozu, myš rozhlížení, T vystoupí vedle vozu. Nahoře rychlost a vzdálenost k další zastávce; zvuk jízdy, zvonění a brzd ze `sounds/tram*.wav`.
+
+**Hodiny, letadla, vagóny:** ručičky hodin (rámy „Mala“, „Velka“, „Sekundova“ – věž na letišti v mise10-letiste, hodiny v bance mise19) jdou podle posuvníku času dne; směr ciferníku se najde paprskem do zdi za ručičkami. Letadla (speciální typ 22) tlačítkem „Vzlétnout letadla“ vzlétnou a létají po vzdušné trase z check.bin (body typu 4 ve výšce ~32 m kolem letiště), s točícími se vrtulemi a zvukem motoru; „Sledovat“ = kamera za letadlem. UFO v extreme krouží nad mapou. Vagóny (speciální typ 30, mise15-pristav) jde autem odtlačit po koleji z check.bin až k zarážce.
+
+**Animované objekty:** modely, které mají ve 4DS příznak „animovaný“, přehrávají dokola svou animaci `models/<jméno>.5ds` (A2): ventilátory v Salieriho baru, větrníky u silnic, kolo parníku, vlajka, plachetnice a ubíhající pobřeží v mise14-parnik, plamínky svíček a petrolejky, pavučina… Mise se souborem `scene.5ds` (A1) takhle animují i rámy svého scene.4ds, pokud animace sama tvoří smyčku. Brána na letišti (mise10/16) se jen jednou trhne při nárazu ze skriptu, proto zůstává v klidu. Čte se i stará verze 5DS 4 (mávání křídel racka, poblikávání plamínku svíčky 9svicen2), jen tyhle modely žádná mapa nepoužívá a nemají příznak „animovaný“ (racci v mise15 jsou ve skutečnosti jen zvuky). Verzi 11 (zvedací mosty v mise13) prohlížečka nečte, mosty už hýbe `doors.ts`.
+
+**Volné předměty:** bedny, zábradlí, poštovní schránky, plechovky a prkna plotu (scene2 speciální typ 35, ve FREERIDE jich je 286) se dají autem rozházet: odletí podle své hmotnosti ze speciálních dat (15–60 kg), převalují se a dopadnou na nejbližší stěnu, bedny ze stohu spadnou, když vyrazíš tu spodní. Při chůzi do nich jde kopnout nebo je postrkovat. Auto se o ně trochu přibrzdí. Na původní místa se vrátí po novém načtení mapy.
+
+**Reakce chodců:** když jedeš autem (V) na chodce, většina z nich uskočí stranou (hra má 8 uskoků „uskok front left“…, vybere se ten, který skončí nejdál od dráhy auta), chvíli utíká („panika run01b“) směrem od auta – a když je tam zeď, podél ulice – a pak se zastaví ve stoji „panika stoj stativ“. Kdo uskočit nestihne nebo stojí přímo v cestě, je sražen („srazenifront/back left/right“: pád, ležení, vstávání), auto při tom zpomalí a ozve se náraz. Pohyb celého těla během animací jde z jejich `.tck` stop (root motion), nikdo neproběhne zdí a drží se terénu.
+
+**Postavy podle skriptů:** postavy umístěné v misi (scene2 speciální typ 27) mají vlastní skript a prohlížečka ho pouští malým interpretem (`src/world/scriptActors.ts`, zaškrtávátko „postavy mise hrají podle skriptů“). Umí to, čím civilisté v misích žijí: `enemy_playanim` (kouření, gestikulace, nuda…), `enemy_move N` – chůze po chodnících z check.bin k bodu s číslem N (číslované body jsou cíle skriptů), `enemy_lookto`, `enemy_wait`, `wait`, proměnné `flt[]`, `rnd`, `if`, `goto`/`gosub`, `frm_seton` (cigareta…), a `enemy_talk` / `human_talk` jako titulek z tables/textdb (namluvené repliky ve hře nejsou). Blok `{ up … }` je „klidový program“ postavy, který běží po skončení hlavní části. Jakmile skript čeká na hráče nebo řídí misi (detektory, dialogy, auta, střelba, cut-scény), skript té postavy se zastaví a postava zůstane stát.
+
+**Světla aut v noci:** modely aut mají vlastní „záře“ světel – plošky BILLBOARD* s texturou 2clgl.bmp (bílé reflektory, rámy LIGHTRE*) a 2cbgl.bmp (červená zadní světla LIGHTBI*, vpředu oranžové blinkry LIGHTIN*). Hra je ukazuje jen s rozsvícenými světly, takže je prohlížečka už nekreslí natrvalo (`lampGlows` v šabloně modelu). V noci (podle času dne, stejně jako pouliční lampy) svítí jedoucím autům v provozu i tvému autu reflektory a zadní světla a před autem je na silnici kužel světla; tvoje auto má navíc skutečné bodové světlo, které osvětlí auta a lidi před ním. Rozbitý reflektor (náraz) zhasne. Vypíná se zaškrtávátkem „světla aut v noci“.
+
+**Pumpař s hadicí:** u benzínek ve FREERIDE stojí pumpař (speciální typ 25, `pumpar01.4ds`) a vedle něj hadice – jediný skinovaný model, který není člověk (`_pumpa_hadice*`, má kosti jako postava). Prohlížečka hadici načte jako postavu bez lidské kostry a drží ji v klidové pozici u stojanu. Když u hadice zastavíš auto (do 7 m, stojíš 1,2 s), pumpař zahraje `pumpar.5ds` – vezme hadici ze stojanu a tankuje – a hadice zároveň hraje `pumpar hadice.5ds`, takže ji drží v ruce. Pak ji vrátí; znovu tankuje, až odjedeš (dál než 12 m) a přijedeš znovu.
+
+**Sektory a portály:** interiéry jsou ve scene.4ds rámy typu Sector – uzavřený obal (hull) a portály, tedy otvory (dveře, okna, konce tunelu) s rovinou, jejíž normála míří dovnitř sektoru. Prohlížečka dělá to co hra: zjistí, ve kterém sektoru je kamera (paprsek nahoru přes obal), a přes portály v zorném poli projde do sousedních sektorů (otvor, který mají dva sektory společný, je spojuje, jinak vede ven). Interiéry, které nejsou vidět, se nekreslí, a zevnitř místnosti bez výhledu ven se skryje celé město. Uvnitř haly ve FREERIDE to je 274 místo 2849 draw callů (58 tis. místo 486 tis. trojúhelníků), v kulečníkovně u Salieriho 48 místo 200; venku je úspora malá, interiéry tvoří jen pár procent geometrie. Obsah sektoru = rámy scene.4ds pod ním a objekty scene2, které k němu patří; slučování geometrie je drží v samostatných blocích. Vypíná se zaškrtávátkem „sektory a portály (výkon)“.
+
+**Cutscény:** pokud skript mise spouští cutscénu (`recloadfull` + `loaddifferences`), objeví se řádek „▶ Cutscéna“ s výběrem. Přehraje záznam z `records/*.rep` (jízda kamery, pohyb a animace postav, auta) s objekty z `diff/*.chg` (např. bouchači s pálkami, rozbitelná okna taxíku), zvuky a dialogy s českými titulky z `textdb_cz.def`. Mezerník pauza, Tab ukáže panel, Esc konec. Animace cut-scén jsou v `A3.dta` (rozbalí je `npm run data`). Soubory `anims/*.tck` nesou dráhu pohybu k animaci stejného jména (kam postava během animace dojde a jak se otočí); prohlížečka podle nich postavy posouvá, takže např. Tommy a Paulie v misi 3 dojdou po schodech až k Vincenzovi. Pět jmen ze záznamů hra nemá vůbec; ta se mapují na nejbližší existující (`breatha1` → `breath01a`…).
 
 Klik (nebo I při zamčené myši) = info o objektu (model, pozice, LOD, materiál; tlačítka Přiletět / Najít stejné / Otevřít model) · M = velká minimapa, klik do ní = teleport · Esc = zavřít.
 
 Panel vlevo:
 - **Vrstvy** – scene.4ds / scene2 / cache, mlha, záře lamp, světla lamp (16 nejbližších), drátový model; slider **Detail (LOD)**
 - **Skrytá data** – AI cesty (check.bin), křižovatky (road.bin), kolize (tree.klz), sektory, značky světel/zvuků/kamer/skriptů
-- **Život ve městě** – rozmístí chodce a auta z nastavení mise (speciální objekty „people“ a „cars“ ve scene2.bin) na cesty z check.bin kolem kamery. Je to statický snímek (postavy stojí v T-póze), ne simulace.
+- **Život ve městě** – rozmístí chodce a auta z nastavení mise (speciální objekty „people“ a „cars“ ve scene2.bin) kolem kamery: chodci chodí po cestách z check.bin, auta jezdí po silnicích z road.bin. Kdo nechodí, stojí ve skupinkách a povídá si (gestikulace, přikyvování, střídají se v řeči), kouří nebo postává; na lavičkách v okolí sedí lidé (čtou noviny, opírají se, dávají nohu přes nohu – animace `sez*`).
 - **Porovnání misí** – porovná otevřenou misi s jinou: zelené = objekty jen v této misi, červené = jen v druhé, žluté = posunuté/jiný model. Porovnává scene2.bin a cache.bin, scene.4ds ne. „Zobrazit jen rozdíly“ skryje nezměněné objekty.
 - **Hledání** – podle názvu/modelu a kategorie, „zobrazit jen nalezené“.
 
@@ -81,8 +105,19 @@ Prohlížečka modelů: seznam všech `.4ds` s filtrem (`civil`, `*00` = auta), 
 | `src/world/batches.ts`, `merge.ts` | instancované dávky po LOD, slučování statických objektů do 1km buněk (méně draw callů) |
 | `src/world/lightpool.ts` | 16 bodových + 4 kuželová světla přidělovaná nejbližším lampám |
 | `src/world/collision.ts`, `src/controls/walk.ts` | kolizní svět z tree.klz (mřížka 4 m) a chůze s gravitací |
+| `src/controls/drive.ts`, `src/world/carAudio.ts`, `src/formats/vehicles.ts` | řiditelné auto (fyzika, převodovka, poškození), zvuk motoru, `tables/vehicles.bin` + `carindex.def` |
+| `src/world/movers.ts` | hodiny s ručičkami, letadla, vagóny |
+| `src/world/animated.ts` | modely a rámy scény s vlastní smyčkovou animací .5ds |
+| `src/world/props.ts` | volné předměty (typ 35) – jednoduchá fyzika pro auto a chůzi |
+| `src/world/reactions.ts` | reakce chodců na auto hráče (uskok, útěk, sražení) s root motion z `.tck` |
+| `src/world/scriptActors.ts` | interpret skriptů postav mise (animace, chůze po check.bin, rozhovory s titulky) |
+| `src/world/carLights.ts` | světla aut v noci (záře z modelů, kužel na silnici, reflektor hráčova auta) |
+| `src/world/sectors.ts` | viditelnost interiérů přes sektory a portály scene.4ds |
+| `src/world/pumps.ts` | pumpař s hadicí u benzínky natankuje zastavené auto |
+| `src/world/transit.ts`, `src/controls/ride.ts` | tramvaje a nadzemka po kolejích, jízda jako pasažér |
+| `src/formats/cutscene.ts`, `src/world/cutscene.ts` | cutscény: `.rep` záznamy, `.chg` změny scény, titulky; přehrávač (kamera Hermite, postavy, zvuky) |
 | `src/world/debugLayers.ts` | vrstvy „Skrytá data“ |
-| `src/world/ambient.ts` | chodci a provoz z nastavení mise |
+| `src/world/ambient.ts`, `src/world/behaviours.ts` | chodci a provoz z nastavení mise; skupinky, lavičky, kuřáci |
 | `src/world/compare.ts` | porovnání dvou misí |
 | `src/world/exportGltf.ts` | export do `.glb` |
 | `src/ui/*.ts` | inspektor objektu, minimapa, hledání |
@@ -105,6 +140,19 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 - [x] semafory (road.bin) a zvedací mosty, hudba podle čtvrti (AB.dta, zóny `city_music_*`, jinde skladba ze skriptu mise)
 - [x] řiditelné auto (V): auta z provozu mise, jednoduchá fyzika na kolizích z tree.klz, provoz před ním zastaví
 - [x] skripty misí v inspektoru (zvýrazněné, jména objektů jsou odkazy, hledání i v textu skriptů)
+- [x] plynulý čas dne (posuvník 0–24 h, ▶ přehrání): světla, mlha, obloha, lightmapy, lampy; u dvojic den/noc se po puštění posuvníku načte druhá verze mapy
+- [x] lepší řízení: všechna auta hry, výkon a převodovka z vehicles.bin, vrstvený zvuk motoru, promáčknutí karoserie, rozbitá skla, kouř
+- [x] víc animací lidí: skupinky, co si povídají, lidé na lavičkách, kuřáci
+- [x] hodiny s ručičkami podle času dne, létající letadla (trasa z check.bin), vagóny k odtlačení
+- [x] animované objekty (.5ds modelů a scene.5ds): ventilátory, větrníky, kolo parníku, plameny
+- [x] volné předměty (bedny, zábradlí, schránky) rozházitelné autem a kopnutím
+- [x] reakce chodců na auto: uskok, útěk, sražení (animace hry + root motion z .tck)
+- [x] postavy mise podle svých skriptů (typ 27): chůze po bodech, animace, rozhovory s titulky
+- [x] světla aut v noci: reflektory, zadní světla, kužel světla na silnici
+- [x] sektory a portály: nekreslí se neviditelné interiéry, zevnitř místnosti se skryje město
+- [x] pumpař s hadicí natankuje zastavené auto; stará verze 5DS 4
+- [x] jízda tramvají / nadzemkou jako pasažér (4 místa, zvuky, zastávky)
+- [x] cutscény ze skriptů misí (93 záznamů): kamera, postavy, objekty z `.chg`, zvuky a titulky
 - [x] déšť z mise (scene2 chunk 0xaef0 + přístřešky 0xaef1, mise09-*), dá se zapnout i jinde; model `tvoda01` (jediný 4DS v58 ve hře), rozbitý `9dixie2.4DS` ve složce hry se nahradí originálem z A2
 
 ## Git

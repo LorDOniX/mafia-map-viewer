@@ -4,6 +4,7 @@
 import * as THREE from "three";
 import { FrameType } from "../formats/fourds.ts";
 import { parse5DS, type Anim5DS } from "../formats/fiveds.ts";
+import { parseTck, type RootTrack } from "../formats/tck.ts";
 import { fetchGameFile, frameLocalMatrix, type ModelTemplate } from "./assets.ts";
 import { jointMatrices } from "./skin.ts";
 
@@ -69,6 +70,26 @@ export function loadClip(name: string): Promise<CharacterClip | null> {
   if (!p) {
     p = loadAnim(key).then((anim) => (anim ? { name: key, anim, clip: toClip(key, anim) } : null));
     clipCache.set(key, p);
+  }
+  return p;
+}
+
+const trackCache = new Map<string, Promise<RootTrack | null>>();
+/** anims/<name>.tck – how far the person walks / turns during the animation of that name (null = in place) */
+export function loadRootTrack(name: string): Promise<RootTrack | null> {
+  const key = name.toLowerCase();
+  let p = trackCache.get(key);
+  if (!p) {
+    p = fetchGameFile(`anims/${key}.tck`).then((buf) => {
+      if (!buf) return null;
+      try {
+        return parseTck(buf);
+      } catch (e) {
+        console.warn(`anims/${key}.tck:`, e);
+        return null;
+      }
+    });
+    trackCache.set(key, p);
   }
   return p;
 }
@@ -161,6 +182,17 @@ export class Character {
       this.action.crossFadeTo(action, 0.25, false);
     } else action.play();
     action.time = phase * clip.clip.duration;
+    this.action = action;
+  }
+
+  /** play a clip once and hold its last frame */
+  playOnce(clip: CharacterClip, timeScale = 1, fade = 0.15) {
+    const action = this.mixer.clipAction(clip.clip);
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.timeScale = timeScale;
+    action.reset().play();
+    if (this.action && this.action !== action) this.action.crossFadeTo(action, fade, false);
     this.action = action;
   }
 
