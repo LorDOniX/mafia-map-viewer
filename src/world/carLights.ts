@@ -126,7 +126,7 @@ export class CarLights {
     this.head = points(0.95, 0xffffff);
     this.tail = points(0.7, 0xffffff);
     for (const [pts, file] of [[this.head, "2clgl.bmp"], [this.tail, "2cbgl.bmp"]] as const)
-      void loadTexture(file, false).then((t) => {
+      void loadTexture(file, false, false).then((t) => {
         const m = pts.material as THREE.PointsMaterial;
         if (!t) return;
         m.map = t;

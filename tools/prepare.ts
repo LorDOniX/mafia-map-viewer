@@ -442,6 +442,10 @@ if (!stopped) {
   let done = 0;
   let raw = 0;
   let gpu = 0;
+  // bump when colour keying in decodeBMP changes → all .ck.btx are baked again
+  const CK_VERSION = "2";
+  const ckMarker = join(out, "maps", ".ck-version");
+  const ckCurrent = existsSync(ckMarker) && readFileSync(ckMarker, "utf8").trim() === CK_VERSION;
   for (const [name, src] of sources.maps) {
     if (timeUp()) {
       stop("pečení textur");
@@ -453,9 +457,9 @@ if (!stopped) {
     for (const ck of colorKeyed.has(name) ? [false, true] : [false]) {
       const file = `${name}${ck ? ".ck" : ""}.btx`;
       const dst = join(out, "maps", file);
-      if (existsSync(dst) && statSync(dst).mtimeMs >= srcTime) continue;
+      if ((ckCurrent || !ck) && existsSync(dst) && statSync(dst).mtimeMs >= srcTime) continue;
       const prev = join(oldBaked, "maps", file);
-      if (existsSync(prev) && statSync(prev).mtimeMs >= srcTime) {
+      if (!ck && existsSync(prev) && statSync(prev).mtimeMs >= srcTime) {
         place(prev, dst);
         reused++;
         continue;
@@ -479,6 +483,7 @@ if (!stopped) {
     }
     if (done % 250 === 0) process.stdout.write(`\r  textury: ${done}/${sources.maps.size}`);
   }
+  if (!stopped) writeFileSync(ckMarker, CK_VERSION);
   console.log(
     `\r  textury: ${done}/${sources.maps.size}, nově upečeno ${made}, převzato z baked/ ${reused}, ${failed} zůstane BMP` +
       (made ? `; VRAM ${(raw / 1048576).toFixed(0)} MB → ${(gpu / 1048576).toFixed(0)} MB` : "") +

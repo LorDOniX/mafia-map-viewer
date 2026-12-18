@@ -148,8 +148,13 @@ export async function loadRawTexture(name: string, colorKey: boolean): Promise<T
 /** textures that materials reference but the game itself does not ship (the game shows the diffuse colour) */
 export const ABSENT_IN_GAME = new Set(["water_079_c_0000.bmp"]);
 
-export function loadTexture(name: string, colorKey: boolean): Promise<THREE.Texture | null> {
-  const key = `${name}|${colorKey ? 1 : 0}`;
+/**
+ * `compressed = false`: always the decoded BMP – for glows and additive (light) textures, whose smooth dark
+ * gradients BC1 turns into visible 4×4 blocks with a green cast (565: green keeps detail where red/blue round to 0)
+ */
+export function loadTexture(name: string, colorKey: boolean, compressed = true): Promise<THREE.Texture | null> {
+  const baked = useBaked && compressed;
+  const key = `${name}|${colorKey ? 1 : 0}|${baked ? 1 : 0}`;
   let p = textureCache.get(key);
   if (!p) {
     p = (async () => {
@@ -174,7 +179,7 @@ export function loadTexture(name: string, colorKey: boolean): Promise<THREE.Text
         return null;
       }
       // "tex/<0|1>/name": the dev server answers with the baked .btx if there is one, else the BMP
-      const buf = await fetchGameFile(useBaked ? `tex/${colorKey ? 1 : 0}/${name}` : `maps/${name}`);
+      const buf = await fetchGameFile(baked ? `tex/${colorKey ? 1 : 0}/${name}` : `maps/${name}`);
       if (!buf) {
         stats.missingTextures.add(name);
         return null;
@@ -211,7 +216,7 @@ async function createMaterial(m: Material4DS): Promise<THREE.Material> {
   const colorKey = (f & MtlFlag.ColorKey) !== 0;
   const additive = (f & MtlFlag.Additive) !== 0;
   const [map, alphaMap, envSrc] = await Promise.all([
-    m.diffuseTexture ? loadTexture(m.diffuseTexture, colorKey) : Promise.resolve(null),
+    m.diffuseTexture ? loadTexture(m.diffuseTexture, colorKey, !additive) : Promise.resolve(null),
     m.opacityTexture ? loadTexture(m.opacityTexture, false) : Promise.resolve(null),
     m.envTexture && f & MtlFlag.EnvTex ? loadTexture(m.envTexture, false) : Promise.resolve(null),
   ]);
@@ -276,7 +281,7 @@ function registerAnimation(material: THREE.MeshLambertMaterial, m: Material4DS, 
   animated.push(entry);
   for (let i = 1; i < m.animFrames!; i++) {
     const name = `${prefix}${String(start + i).padStart(digits.length, "0")}${ext}`;
-    loadTexture(name, colorKey).then((t) => (entry.frames[i] = t));
+    loadTexture(name, colorKey, material.blending !== THREE.AdditiveBlending).then((t) => (entry.frames[i] = t));
   }
 }
 
@@ -352,6 +357,8 @@ export interface PartLod {
   materials: THREE.Material[];
   /** squared camera distance up to which this LOD is used (Infinity for the last one) */
   maxDistSq: number;
+  /** index of the LOD in the 4DS frame (empty LODs are skipped, so it can differ from the array index) */
+  source: number;
 }
 
 export interface ModelPart {
@@ -383,6 +390,11 @@ export interface ModelTemplate {
    * the game shows them only with the lights on, so they are kept out of `parts` (see carLights.ts)
    */
   lampGlows: ModelPart[];
+  /**
+   * visual frames switched off in the file (culling flag bit 0 clear): collision walls ("kolize"),
+   * occluders, sector helpers… – never drawn, kept for tree.klz links that reference them
+   */
+  hiddenParts: ModelPart[];
   /** model-space matrix of every named frame (for parenting scene2 objects to scene.4ds frames) */
   frameMatrices: Map<string, THREE.Matrix4>;
   raw: Model4DS;
@@ -500,6 +512,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
       const lodsByFrame = new Map<number, PartLod[]>();
       const parts: ModelPart[] = [];
       const lampGlows: ModelPart[] = [];
+      const hiddenParts: ModelPart[] = [];
       for (const f of raw.frames) {
         if (f.type !== FrameType.Visual || !f.lods || isHelperFrame(f)) continue;
         const sourceIndex = f.instanceId || f.index;
@@ -520,6 +533,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
               geometry,
               materials: lod.faceGroups.map(materialOf).filter((m): m is THREE.Material => !!m),
               maxDistSq: isLast || lod.distance <= 0 ? Infinity : lod.distance,
+              source: i,
             });
           }
           lodsByFrame.set(sourceIndex, lods);
@@ -531,7 +545,8 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           lods = lods.map((l) => ({ ...l, materials: l.materials.map((m) => billboardMaterial(m, billboardAxis!)) }));
         }
         const part = { name: f.name, lods, matrix: world[f.index - 1], billboardAxis, frame: f };
-        if (/^billboard/i.test(f.name) && lods[0].materials.some((m) => /^2c[bl]gl/i.test(m.name))) lampGlows.push(part);
+        if (!(f.cullingFlags & 1)) hiddenParts.push(part);
+        else if (/^billboard/i.test(f.name) && lods[0].materials.some((m) => /^2c[bl]gl/i.test(m.name))) lampGlows.push(part);
         else parts.push(part);
       }
       // glow sprites: textures of the referenced materials, additive
@@ -541,7 +556,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
         for (const g of f.glows) {
           const src = raw.materials[g.materialId - 1];
           if (!src?.diffuseTexture) continue;
-          const tex = await loadTexture(src.diffuseTexture, false);
+          const tex = await loadTexture(src.diffuseTexture, false, false);
           if (tex) glows.push({ matrix: world[f.index - 1], frameIndex: f.index, texture: tex, size: 3 * Math.max(0.3, g.position || 1) });
           break; // first glow of a lens is the main halo
         }
@@ -564,7 +579,7 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
           };
         }
       }
-      return { name: key, parts, glows, lampGlows, frameMatrices, raw, materials, skin };
+      return { name: key, parts, glows, lampGlows, hiddenParts, frameMatrices, raw, materials, skin };
     })();
     modelCache.set(key, p);
   }

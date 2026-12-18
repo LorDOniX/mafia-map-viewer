@@ -12,7 +12,8 @@ type PosAttr = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
 /** resolve a klz link (frame / object name) → LOD0 positions + mission-local matrix */
 export function linkResolver(mission: LoadedMission, klz: CollisionData) {
   const cache = new Map<number, { pos: PosAttr; matrix: THREE.Matrix4 } | null>();
-  const parts = new Map(mission.sceneModel?.parts.map((p) => [p.name, p]) ?? []);
+  // hidden frames too: invisible collision walls ("stairs kolize", "kolhid02"…) are linked from tree.klz
+  const parts = new Map([...(mission.sceneModel?.hiddenParts ?? []), ...(mission.sceneModel?.parts ?? [])].map((p) => [p.name, p]));
   const objects = new Map(mission.scene2.objects.map((o) => [o.name, o]));
   return async (link: number) => {
     if (cache.has(link)) return cache.get(link)!;

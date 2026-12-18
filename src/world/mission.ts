@@ -1,4 +1,4 @@
-import { applyLightmaps, removeLightmaps, lightmapsEnabled } from "./lightmaps.ts";
+import { applyLightmaps, removeLightmaps, lightmapsEnabled, placementLightmaps, buildPartLightmaps } from "./lightmaps.ts";
 import * as THREE from "three";
 import { perf } from "./perf.ts";
 import { fetchGameFile, loadModel, frameLocalMatrix, type ModelTemplate, type ModelPart } from "./assets.ts";
@@ -167,14 +167,26 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   const actorScripts = new Map(scene2.objects.filter((o) => o.specialType === 27).map((o) => [o.name, scriptOf(o)]));
   const signals: LoadedMission["signals"] = [];
 
+  // lightmaps of single placed models ("<object>.<frame>" in scene2): these parts get their own batch per placement
+  const objectLightmaps = lightmapsEnabled() ? placementLightmaps(scene2) : new Map<string, Map<string, Uint8Array>>();
+  const pendingLightmaps: { tpl: ModelTemplate; part: ModelPart; placement: PlacementInfo; data: Uint8Array; name: string; target: THREE.Group }[] = [];
+  const addPartBatch = (tpl: ModelTemplate, part: ModelPart, list: PlacementInfo[], target: THREE.Group) => {
+    const b = new PartBatch(tpl, part, list);
+    batches.push(b);
+    for (const m of b.meshes) target.add(m);
+    info.drawables += b.meshes.length;
+    info.triangles += b.triangles;
+  };
   const addBatches = (tpl: ModelTemplate, list: PlacementInfo[], target: THREE.Group) => {
     for (const part of tpl.parts) {
       if (signalColor(tpl, part.frame.index)) continue; // traffic light lamps: signals.ts
-      const b = new PartBatch(tpl, part, list);
-      batches.push(b);
-      for (const m of b.meshes) target.add(m);
-      info.drawables += b.meshes.length;
-      info.triangles += b.triangles;
+      const shared = list.filter((p) => {
+        const data = p.source === "scene2.bin" ? objectLightmaps.get(p.name)?.get(part.name) : undefined;
+        if (!data) return true;
+        pendingLightmaps.push({ tpl, part, placement: p, data, name: `${p.name}.${part.name}`, target });
+        return false;
+      });
+      if (shared.length) addPartBatch(tpl, part, shared, target);
     }
   };
 
@@ -374,6 +386,13 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   );
 
   perf.phase("modely + textury");
+  if (pendingLightmaps.length) {
+    const built = perf.time("lightmapy modelů", () => buildPartLightmaps(pendingLightmaps));
+    pendingLightmaps.forEach((it, i) => {
+      const lods = built[i];
+      addPartBatch(it.tpl, lods ? { ...it.part, lods, baseLods: it.part.lods } : it.part, [it.placement], it.target);
+    });
+  }
   const skyMaterials = new Map<THREE.Material, THREE.Material>();
   layers.backdrop.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
