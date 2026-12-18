@@ -8,6 +8,7 @@
   </head>
   <body>
     <div id="app"></div>
+    <div id="loadScreen" hidden><canvas></canvas><div class="title"></div></div>
     <img id="shot" alt="" hidden />
     <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · F = zpět k létání</div>
     <div id="driveSpeed" hidden>0 km/h</div>
@@ -48,6 +49,13 @@
         <button id="cutscenePlay" title="Přehraje cutscénu, kterou spouští skript mise (records/*.rep + diff/*.chg): kamera, postavy, zvuky, titulky">▶ Cutscéna</button>
         <select id="cutsceneSelect" title="cutscény ze skriptů mise"></select>
       </div>
+      <label title="Jazyk titulků (tables/textdb_*.def); dabing je český, jak ho hra má">Titulky
+        <select id="subLang">
+          <option value="cz">čeština</option>
+          <option value="en">English</option>
+          <option value="de">Deutsch</option>
+        </select>
+      </label>
       <label>Dohled <span id="farValue"></span>
         <input id="far" type="range" min="100" max="5000" step="50" value="1500" />
       </label>

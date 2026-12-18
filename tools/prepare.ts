@@ -6,9 +6,8 @@
 //   MAFIA_DIR="D:\Games\Mafia" npm run data
 //
 // Steps (each one skips work that is already done):
-//   1. extract the DTA archives the viewer needs (A1 missions, A2 models, A4 + AC + A3 animations, A6 textures,
-//      a8 patch on top, from A0 only the sounds the missions and cars use, AB music,
-//      AA vehicle tables + subtitles, A7/A5 cut-scenes)
+//   1. extract the DTA archives (A1 missions, A2 models, A4 + AC + A3 animations, A6 textures, a8 patch on top,
+//      AB music, A7/A5 cut-scenes, and all of A0 (sounds + 6 169 dialogue lines), AA (tables, lip-sync), A9)
 //      into <game>/extracted
 //   2. merge with loose game files (maps/, models/, missions/ in the game folder win, like in the game)
 //      into <game>/viewer-data with lower-case names (hard links where possible → no extra disk space)
@@ -25,12 +24,17 @@
 //                                 /check.bin       AI paths (walkers, cars)
 //                                 /road.bin        crossroads
 //                                 /tree.klz        collisions
+//                                 /effects.bin     placed particle effects (smoke, fire, fountains)
+//                                 /rmorf.bin       morph frames animated in the mission (laundry…), not used yet
+//                                 /car_table.dat   copy of tables/vehicles.dat per mission, not used
+//                                 /clusters.seg    AI segments ("AISEG-V1.1"), not used
 //   viewer-data/models/<name>.4ds / .5ds           all models (+ the looping animation of 33 of them)
 //   viewer-data/anims/<name>.5ds / .tck            character animations (A4, AC, A3) + their root-motion tracks
-//   viewer-data/sounds/<name>.wav                  ambient sounds placed in the missions (A0)
+//   viewer-data/sounds/<name>.wav                  all sounds of A0: ambience, cars, dialogue NNNNNNNN.wav
 //   viewer-data/sounds/music/<name>.ogg            music (AB)
-//   viewer-data/tables/vehicles.bin, carindex.def  drivable cars: engine sounds, gearbox, names (AA)
-//   viewer-data/tables/textdb_cz.def               subtitles (AA)
+//   viewer-data/tables/*                           all of AA: vehicles, subtitles textdb_cz/en/de, load.def (loading
+//                                                  screens), effects.txt/.tbl, sounds/voices/materials tables, fonts…
+//   viewer-data/tables/dat/NNNNNNNN.dat            lip-sync of the dialogue lines
 //   viewer-data/records/*.rep, diff/*.chg          cut-scenes (A7, A5)
 //   viewer-data/maps/<name>.bmp / .tga             original textures (fallback, previews, glTF export)
 //   viewer-data/maps/<name>.btx / .ck.btx          GPU-ready textures

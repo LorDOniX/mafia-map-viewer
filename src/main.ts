@@ -30,6 +30,7 @@ import { SignalLamps } from "./world/signals.ts";
 import { stats as assetStats, updateAnimatedTextures, setTextureSupport, loadModel, fetchGameFile, vanillaData } from "./world/assets.ts";
 import { Inspector } from "./ui/inspector.ts";
 import { setupShotCompare } from "./ui/shotCompare.ts";
+import { LoadScreen, loadScreens } from "./ui/loadScreen.ts";
 import { LightPool } from "./world/lightpool.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { DebugLayers, DEBUG_LAYERS } from "./world/debugLayers.ts";
@@ -93,6 +94,7 @@ vanillaInput.addEventListener("change", () => {
   location.reload();
 });
 setupShotCompare();
+const loadScreen = new LoadScreen($("loadScreen"));
 let measureFirstFrame = false;
 const missionSelect = $<HTMLSelectElement>("mission");
 const farInput = $<HTMLInputElement>("far");
@@ -206,7 +208,15 @@ window.addEventListener("keydown", (e) => {
 // ---------- cut-scenes (records/*.rep started by mission scripts) ----------
 let cutscene: Cutscene | null = null;
 let subtitles: Promise<Map<number, string>> | null = null;
-const loadSubtitles = () => (subtitles ??= fetchGameFile("tables/textdb_cz.def").then((b) => (b ? parseTextDb(b) : new Map<number, string>())));
+// subtitle language (textdb_cz / _en / _de.def, same ids); the voices stay Czech
+const subLang = $<HTMLSelectElement>("subLang");
+subLang.value = ["cz", "en", "de"].includes(localStorage.getItem("subtitleLang") ?? "") ? localStorage.getItem("subtitleLang")! : "cz";
+subLang.addEventListener("change", () => {
+  localStorage.setItem("subtitleLang", subLang.value);
+  location.reload();
+});
+const loadSubtitles = () =>
+  (subtitles ??= fetchGameFile(`tables/textdb_${subLang.value}.def`).then((b) => (b ? parseTextDb(b) : new Map<number, string>())));
 const cutsceneRow = $("cutsceneRow");
 const cutsceneSelect = $<HTMLSelectElement>("cutsceneSelect");
 const cutscenePlay = $<HTMLButtonElement>("cutscenePlay");
@@ -1150,6 +1160,8 @@ todPlayBtn.addEventListener("click", () => {
 });
 
 async function open(name: string, keepCamera = false, keepHour = false) {
+  // the game's loading screen (not for the day / night swap of the same place)
+  if (!keepCamera) void loadSubtitles().then((t) => loadScreen.show(name, t));
   stopCutscene();
   stopRide(false);
   stopWalking();
@@ -1277,6 +1289,7 @@ async function open(name: string, keepCamera = false, keepHour = false) {
     console.error(e);
   } finally {
     missionSelect.disabled = false;
+    loadScreen.hide();
   }
 }
 
@@ -1290,6 +1303,13 @@ async function init() {
     return;
   }
   for (const m of missions) missionSelect.add(new Option(m, m));
+  // chapter titles from load.def (Prolog, Uprchlík…) next to the folder names
+  void Promise.all([loadScreens(), loadSubtitles()]).then(([defs, texts]) => {
+    for (const o of missionSelect.options) {
+      const t = texts.get(defs.get(o.value)?.title ?? 0);
+      if (t) o.textContent = `${o.value} – ${t}`;
+    }
+  });
   const [hashName, view] = decodeURIComponent(location.hash.slice(1)).toLowerCase().split("@");
   const wanted = hashName ?? "";
   const first = missions.includes(wanted) ? wanted : missions.includes("freeride") ? "freeride" : missions[0];

@@ -115,7 +115,11 @@ Prohlížečka modelů: seznam všech `.4ds` s filtrem (`civil`, `*00` = auta), 
 | `src/world/sectors.ts` | viditelnost interiérů přes sektory a portály scene.4ds |
 | `src/world/pumps.ts` | pumpař s hadicí u benzínky natankuje zastavené auto |
 | `src/world/transit.ts`, `src/controls/ride.ts` | tramvaje a nadzemka po kolejích, jízda jako pasažér |
-| `src/formats/cutscene.ts`, `src/world/cutscene.ts` | cutscény: `.rep` záznamy, `.chg` změny scény, titulky; přehrávač (kamera Hermite, postavy, zvuky) |
+| `src/formats/cutscene.ts`, `src/world/cutscene.ts` | cutscény: `.rep` záznamy, `.chg` změny scény, titulky; přehrávač (kamera Hermite, postavy, zvuky, repliky s pohybem úst) |
+| `src/world/speech.ts` | repliky: dabing `sounds/NNNNNNNN.wav` + pohyb úst `tables/dat/NNNNNNNN.dat` (morph úst hlavy) |
+| `src/formats/effects.ts` | `effects.bin` (efekty umístěné v misi) + číselník `tables/effects.txt` |
+| `src/ui/loadScreen.ts` | načítací obrazovky a názvy kapitol z `tables/load.def` |
+| `src/ui/shotCompare.ts` | screenshot ze hry přes pohled (prolnutí / rozdíl / rozdělení) |
 | `src/world/debugLayers.ts` | vrstvy „Skrytá data“ |
 | `src/world/ambient.ts`, `src/world/behaviours.ts` | chodci a provoz z nastavení mise; skupinky, lavičky, kuřáci |
 | `src/world/compare.ts` | porovnání dvou misí |
@@ -124,6 +128,32 @@ Prohlížečka modelů: seznam všech `.4ds` s filtrem (`civil`, `*00` = auta), 
 | `models.html`, `src/models.ts` | prohlížečka modelů |
 
 Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z = -1`; data zůstávají v původních hodnotách.
+
+## Data hry – co je kde a co se čte
+
+`npm run data` rozbalí všechny archivy s klíčem (13 ze 14; `ISdata.dta` je instalátor) do `extracted/` a sloučí je do `viewer-data/`.
+
+| archiv | obsah | v prohlížečce |
+| --- | --- | --- |
+| A0 | 9 140 zvuků: 6 169 replik `NNNNNNNN.wav` (číslo = ID textu), prostředí, auta, kroky po povrchu, zásahy | prostředí, auta, tramvaje, dveře, **dabing** (skripty postav, cutscény); kroky a zásahy zatím ne |
+| A1 | mise: `scene2.bin`, `cache.bin`, `scene.4ds/.5ds`, `check.bin`, `road.bin`, `tree.klz`, `effects.bin`, `rmorf.bin`, `car_table.dat`, `clusters.seg` | vše kromě `rmorf.bin`, `car_table.dat`, `clusters.seg` |
+| A2 | 3 143 modelů `.4ds` (+ morph targety obličejů), 33 `.5ds`, 37 `.6ds` / 6 `.3ds` (nejspíš zjednodušená auta, `carcyclopedia.def` je uvádí jako `…S.i3d`) | `.4ds` vč. morphu úst, `.5ds`; `.6ds`/`.3ds` ne |
+| A3, A4, AC | animace `.5ds` + root motion `.tck` | ano |
+| A5, A7 | cutscény `.chg`, `.rep` | ano, vč. oddílu replik |
+| A6 | textury `.bmp`/`.tga` + předpřipravené kopie hry (`.dx1`, `.565`…) | BMP/TGA; kopie nejsou potřeba |
+| a8 | oficiální patch (modely, mapy, tabulky) | ano (přepisuje předchozí) |
+| A9 | uložené hry, systémové soubory | ne (nic k zobrazení) |
+| AA | tabulky: `vehicles.bin`, titulky `textdb_cz/en/de.def`, pohyb úst `tables/dat/*.dat`, `load.def`, `effects.txt/.tbl`, `sounds.dat`, `voices.def`, `materials.def`, encyklopedie aut a postav, písma `.gmf`, menu… | auta, titulky (volba jazyka), pohyb úst, načítací obrazovky, číselník efektů |
+| AB | hudba `.ogg` | ano |
+
+Rozluštěné formáty (podrobnosti v komentářích zdrojáků):
+
+- **pohyb úst** `tables/dat/NNNNNNNN.dat`: `u32 snímků, u32 1`, pak 8 B na snímek (25 fps = jeden na 40 ms nahrávky); bajt 0 = otevření úst (koreluje s hlasitostí), bajty 1–5 další plynulé kanály s neznámým významem, 6–7 vždy 1. Hlavy postav mají morph (4DS SingleMorph `base`): 5 targetů ve 3 kanálech, kanál 0 = ústa (target 1 = otevřená čelist), 1–2 nejspíš víčka a obočí.
+- **oddíl replik v `.rep`** (posledních `header[8]` bajtů): `u32 n1, n2, n3`; `n1` × 36 B (čas, mluvčí, ID textu; ID 1 = jméno herce), `n2` × 12 B komentář vypravěče (čas, délka, ID), `n3` × 44 B předmět v ruce (od, do, kost ruky, příznaky).
+- **`effects.bin`**: kusy `u16 typ + u32 velikost`; 1000 = efekt (matice 4×4 + ID z `effects.txt`), 1001 = jméno objektu.
+- **`load.def`**: záznamy 68 B (mise, obrázek, ID názvu kapitoly).
+
+Ještě nezapojeno: částice efektů (`effects.tbl`), vlající prádlo (`rmorf.bin`), kroky podle povrchu (`materials.def` + zvuky `f#_*.wav`), význam bajtů 1–5 pohybu úst (tvary rtů), encyklopedie aut/postav, herní písma.
 
 ## Stav / TODO
 
@@ -157,6 +187,8 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 - [x] lightmapy umístěných modelů (`objekt.rámec` ve scene2.bin); modely nahrazené modem dostanou průměrné světlo originálu; jas lightmap jako ve hře (textura × lightmapa × 2 v gamma prostoru)
 - [x] texture packy: přesná průhledná barva z 8bitových originálů (`colorkeys.json`), bez tmavých lemů na okrajích BC1 textur
 - [x] porovnání se hrou: screenshot přes pohled (prolnutí / rozdíl / rozdělení, Ctrl+V), přepínač **originální data hry (bez modů)** – modely, textury a mise přímo z DTA (`orig/…` v dev serveru)
+- [x] dabing a pohyb úst: repliky postav ze skriptů (prostorově u mluvčího) i z cutscén (oddíl replik `.rep`, komentář vypravěče), titulky česky / anglicky / německy
+- [x] načítací obrazovky a názvy kapitol (`load.def`), efekty mise ve skrytých datech (`effects.bin`)
 
 ## Git
 

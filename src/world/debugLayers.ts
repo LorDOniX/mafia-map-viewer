@@ -4,12 +4,13 @@ import type { LoadedMission } from "./mission.ts";
 import { parseCheckBin, parseRoadBin, parseKlz } from "../formats/navigation.ts";
 import { FrameType } from "../formats/fourds.ts";
 import { ObjectType } from "../formats/scene2.ts";
+import { parseEffectsBin, parseEffectNames } from "../formats/effects.ts";
 
 /**
  * Visualisation of the "invisible" mission data. Every layer is built lazily on first use and
  * lives under the mirrored mission root, so all coordinates stay in mission space.
  */
-export type DebugLayerId = "check" | "road" | "collision" | "sectors" | "markers";
+export type DebugLayerId = "check" | "road" | "collision" | "sectors" | "markers" | "effects";
 
 export const DEBUG_LAYERS: [DebugLayerId, string][] = [
   ["check", "AI cesty chodců a aut (check.bin)"],
@@ -17,6 +18,7 @@ export const DEBUG_LAYERS: [DebugLayerId, string][] = [
   ["collision", "kolize (tree.klz)"],
   ["sectors", "sektory a okludery (scene.4ds)"],
   ["markers", "světla, zvuky, kamery, skripty (scene2.bin)"],
+  ["effects", "efekty mise – kouř, oheň, fontány (effects.bin)"],
 ];
 
 const CHECK_COLORS: Record<number, number> = { 1: 0x40ff60, 2: 0xffa030, 4: 0x40a0ff, 8: 0xff40ff, 16: 0xffff40 };
@@ -31,6 +33,28 @@ const MARKER_COLORS: Record<number, number> = {
 
 function overlayMaterial(color: number | null, opacity = 1): THREE.LineBasicMaterial {
   return new THREE.LineBasicMaterial({ color: color ?? 0xffffff, vertexColors: color === null, transparent: opacity < 1, opacity, depthTest: true, fog: false });
+}
+
+/** text label facing the camera, ~0.5 m tall per line */
+function textSprite(text: string, color: number): THREE.Sprite {
+  const c = document.createElement("canvas");
+  const ctx = c.getContext("2d")!;
+  const font = "600 28px system-ui, sans-serif";
+  ctx.font = font;
+  c.width = Math.ceil(ctx.measureText(text).width) + 16;
+  c.height = 40;
+  ctx.font = font;
+  ctx.fillStyle = "rgba(0,0,0,0.6)";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = `#${color.toString(16).padStart(6, "0")}`;
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, 8, c.height / 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, fog: false }));
+  s.scale.set((c.width / c.height) * 0.5, 0.5, 1);
+  s.renderOrder = 10;
+  return s;
 }
 
 export class DebugLayers {
@@ -159,6 +183,25 @@ export class DebugLayers {
           g.add(new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 1.5, sizeAttenuation: true, fog: false, depthTest: false })));
         }
         this.status[id] = `${n} objektů · žlutá světla, tyrkys zvuky, růžová kamery, zelená skripty`;
+        break;
+      }
+      case "effects": {
+        const [buf, txt] = await Promise.all([fetchGameFile(`${base}/effects.bin`), fetchGameFile("tables/effects.txt")]);
+        const list = buf ? parseEffectsBin(buf) : [];
+        if (!list.length) return void (this.status[id] = "mise nemá žádné efekty");
+        const names = txt ? parseEffectNames(new TextDecoder("windows-1250").decode(txt)) : new Map<number, string>();
+        const pts: number[] = [];
+        for (const e of list) {
+          const p = new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().fromArray(e.matrix));
+          pts.push(p.x, p.y, p.z);
+          const label = textSprite(`${names.get(e.id) ?? `efekt ${e.id}`}${e.owner ? ` (${e.owner})` : ""}`, 0xffa040);
+          label.position.copy(p).y += 1.2;
+          g.add(label);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+        g.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffa040, size: 1.5, sizeAttenuation: true, fog: false, depthTest: false })));
+        this.status[id] = `${list.length} efektů (částice z effects.tbl se nekreslí, jen místa)`;
         break;
       }
     }
