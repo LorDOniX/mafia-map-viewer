@@ -6,7 +6,9 @@
 //   files: u32 n + file[n] + u32 cumulative chance (%), parameter blocks of 36 bytes:
 //   u32 ?, f32 near distance, f32 far distance, f32 volume, f32 ?, 3× f32 ?, f32 ?
 // materials.def: 368-byte records, char[32] name (Czech: "Asfalt", "Tráva", "Dřevo 30%"…), u32[82];
-//   [68 + n] = sound id of a footstep in shoes f0n (sounds/f0n_*.wav), -1 = none
+//   [1] = sound id of a bullet hit (h_*.wav), [7] = bullet hole kind (2 concrete, 3 wood, 4 metal, 5 glass: maps/2dirbet,
+//   2dirdre, 2dirple, 2dirsklo), [8] = hit effect (line of effects.txt: 1 hit_stonewall, 29 hit_grass, 43 hit_water…),
+//   [68 + n] = sound id of a footstep in shoes f0n (sounds/f0n_*.wav); -1 = none
 
 export interface GameSound {
   id: number;
@@ -56,6 +58,8 @@ export function parseSoundsDat(buf: ArrayBuffer): Map<number, GameSound> {
 
 export interface SurfaceMaterial {
   name: string;
+  /** bullet hit: sound id, hole kind, effect id (-1 = none) */
+  hit: { sound: number; hole: number; effect: number };
   /** footstep sound id per shoe type f00…f13, -1 = none */
   steps: number[];
 }
@@ -69,7 +73,8 @@ export function parseMaterialsDef(buf: ArrayBuffer): SurfaceMaterial[] {
     while (e < o + 32 && b[e]) e++;
     const steps: number[] = [];
     for (let k = 0; k < 14; k++) steps.push(v.getInt32(o + 32 + (68 + k) * 4, true));
-    out.push({ name: new TextDecoder("windows-1250").decode(b.subarray(o, e)), steps });
+    const f = (k: number) => v.getInt32(o + 32 + k * 4, true);
+    out.push({ name: new TextDecoder("windows-1250").decode(b.subarray(o, e)), hit: { sound: f(1), hole: f(7), effect: f(8) }, steps });
   }
   return out;
 }

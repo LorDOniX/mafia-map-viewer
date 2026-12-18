@@ -57,7 +57,8 @@ export function parseEffectNames(text: string): Map<number, string> {
 //   100 (0x64) effect: 103 name, 104 model "smoke_particle.I3D" (= models/*.4ds with the particle quads),
 //                      106 6 floats (always 0), 110 2 bytes [one-shot, 1], then 101 emitters
 //   101 (0x65) emitter: 103 name, 105 frame (quad) in the model, 106 20 floats:
-//        0-2 offset, 3-5 offset spread (±, box), 6-7 ?, 8 size, 9 size spread, 10 alpha, 11 alpha spread,
+//        0-2 offset, 3-5 offset spread (±, box), 6-7 particles at the start ± spread (1 flash, 3 sparks), 8 size,
+//        9 size spread, 10 alpha, 11 alpha spread,
 //        12 particles per second, 13 delay ms, 14 emission time ms (0 = endless), 15-18 ?, 19 flags
 //                      107 velocity xyz + spread xyz (effect space, m/s), 108 scale xyz + spread, 109 u32 ?,
 //                      then 102 keyframes the particle goes through one after another
@@ -89,6 +90,9 @@ export interface ParticleEmitter {
   sizeSpread: number;
   alpha: number;
   alphaSpread: number;
+  /** particles at the start (one-off effects: 1 flash, 3 sparks…) ± spread */
+  burst: number;
+  burstSpread: number;
   /** particles per second */
   rate: number;
   /** seconds */
@@ -136,7 +140,7 @@ export function parseEffectsTbl(buf: ArrayBuffer): EffectDef[] {
       else if (k === 0x65) {
         let p: number[] = [];
         let vel = [0, 0, 0, 0, 0, 0];
-        const em: ParticleEmitter = { name: "", mesh: "", offset: [0, 0, 0], offsetSpread: [0, 0, 0], velocity: [0, 0, 0], velocitySpread: [0, 0, 0], size: 1, sizeSpread: 0, alpha: 1, alphaSpread: 0, rate: 0, delay: 0, emitTime: 0, keys: [] };
+        const em: ParticleEmitter = { name: "", mesh: "", offset: [0, 0, 0], offsetSpread: [0, 0, 0], velocity: [0, 0, 0], velocitySpread: [0, 0, 0], size: 1, sizeSpread: 0, alpha: 1, alphaSpread: 0, burst: 0, burstSpread: 0, rate: 0, delay: 0, emitTime: 0, keys: [] };
         children(d, end, (k, d, end) => {
           if (k === 0x67) em.name = str(d, end);
           else if (k === 0x69) em.mesh = str(d, end);
@@ -158,6 +162,8 @@ export function parseEffectsTbl(buf: ArrayBuffer): EffectDef[] {
         if (!p.length) return;
         em.offset = v3(p, 0);
         em.offsetSpread = v3(p, 3);
+        em.burst = p[6];
+        em.burstSpread = p[7];
         em.size = p[8];
         em.sizeSpread = p[9];
         em.alpha = p[10];

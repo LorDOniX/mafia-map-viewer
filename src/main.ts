@@ -27,7 +27,7 @@ import { parseCheckBin } from "./formats/navigation.ts";
 import { Ride, seatName, type RideSounds } from "./controls/ride.ts";
 import { Doors } from "./world/doors.ts";
 import { SignalLamps } from "./world/signals.ts";
-import { stats as assetStats, updateAnimatedTextures, setTextureSupport, loadModel, fetchGameFile, vanillaData } from "./world/assets.ts";
+import { stats as assetStats, updateAnimatedTextures, setTextureSupport, loadModel, fetchGameFile, vanillaData, loadRawTexture, type ModelTemplate } from "./world/assets.ts";
 import { Inspector } from "./ui/inspector.ts";
 import { setupShotCompare } from "./ui/shotCompare.ts";
 import { LoadScreen, loadScreens } from "./ui/loadScreen.ts";
@@ -36,6 +36,8 @@ import { Minimap } from "./ui/minimap.ts";
 import { DebugLayers, DEBUG_LAYERS } from "./world/debugLayers.ts";
 import { AmbientLife } from "./world/ambient.ts";
 import { MissionParticles } from "./world/particles.ts";
+import { Shadows } from "./world/shadows.ts";
+import { Shooting, WEAPONS } from "./world/shooting.ts";
 import { parseSoundsDat, parseMaterialsDef, pickSoundFile, type GameSound, type SurfaceMaterial } from "./formats/soundTables.ts";
 import { lightmapsEnabled, setLightmapsEnabled } from "./world/lightmaps.ts";
 import { spawnScenePeople, type Character } from "./world/characters.ts";
@@ -46,7 +48,7 @@ import { MissionSearch, CATEGORIES, type SearchItem } from "./ui/search.ts";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ---------- renderer / scene ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, stencil: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 $("app").appendChild(renderer.domElement);
@@ -146,6 +148,9 @@ const collisionCache = new WeakMap<LoadedMission, Promise<CollisionWorld | null>
 const walkBtn = $<HTMLButtonElement>("walkBtn");
 function stopWalking() {
   walker = null;
+  shooting.trigger(false);
+  shooting.select(-1);
+  updateWeaponHud();
   walkBtn.classList.remove("on");
   walkBtn.textContent = "Chodit po mapě (F)";
   $("walkHint").hidden = true;
@@ -155,6 +160,59 @@ function collisionFor(m: LoadedMission): Promise<CollisionWorld | null> {
   if (!p) collisionCache.set(m, (p = CollisionWorld.build(m)));
   return p;
 }
+// ---------- shooting while walking (shooting.ts) ----------
+let walkWorld: CollisionWorld | null = null;
+const shooting = new Shooting(camera, {
+  world: () => (walker ? walkWorld : null),
+  particles: () => particles,
+  sounds: () => (soundsInput.checked ? sounds : null),
+  root: () => current?.root ?? null,
+  cars: () => [...(ambient?.movingCars ?? []), ...(shadows?.parkedCars ?? []), ...[driver, parked].filter((d): d is Driver => !!d).map((d) => ({ tpl: d.car.tpl, matrix: d.car.group.matrix }))],
+  night: () => nightLevel > 0.5,
+});
+scene.add(shooting.holes);
+const weaponHud = $("weaponHud");
+const weaponIcons = new Map<string, Promise<HTMLCanvasElement | null>>();
+/** a texture of the game as a canvas (HUD icons) */
+function iconCanvas(name: string): Promise<HTMLCanvasElement | null> {
+  let p = weaponIcons.get(name);
+  if (!p) {
+    p = loadRawTexture(name, true).then((t) => {
+      const img = t?.image as { data: Uint8Array; width: number; height: number } | undefined;
+      if (!img) return null;
+      const c = document.createElement("canvas");
+      c.width = img.width;
+      c.height = img.height;
+      c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+      return c;
+    });
+    weaponIcons.set(name, p);
+  }
+  return p;
+}
+function updateWeaponHud() {
+  const w = WEAPONS[shooting.weapon];
+  weaponHud.hidden = !w;
+  $("crosshair").hidden = !w && !controls.locked;
+  if (!w) return;
+  const i = shooting.weapon;
+  void Promise.all([iconCanvas(w.icon), shooting.weaponName(i)]).then(([icon, name]) => {
+    if (shooting.weapon !== i) return;
+    const c = weaponHud.querySelector("canvas")!;
+    c.width = icon?.width ?? 0;
+    c.height = icon?.height ?? 0;
+    if (icon) c.getContext("2d")!.drawImage(icon, 0, 0);
+    weaponHud.querySelector("span")!.textContent = `${i + 1} · ${name}`;
+  });
+}
+window.addEventListener("keydown", (e) => {
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (!walker || tag === "INPUT" || tag === "SELECT") return;
+  const n = /^Digit([0-9])$/.exec(e.code);
+  if (!n) return;
+  shooting.select(Number(n[1]) - 1);
+  updateWeaponHud();
+});
 // footsteps by surface: klz material → materials.def → sound id (shoes f01) → sounds.dat files
 let stepTables: Promise<{ table: Map<number, GameSound>; materials: SurfaceMaterial[] }> | null = null;
 const SHOES = 1;
@@ -195,6 +253,7 @@ async function startWalking(from?: THREE.Vector3) {
   }
   walker = w;
   w.onStep = playFootstep;
+  walkWorld = world;
   walkBtn.classList.add("on");
   walkBtn.textContent = "Zpět k létání (F)";
   $("walkHint").hidden = false;
@@ -715,6 +774,33 @@ particlesInput.addEventListener("change", () => {
 const morphsInput = $<HTMLInputElement>("randomMorphs");
 morphsInput.checked = localStorage.getItem("randomMorphs") !== "0";
 morphsInput.addEventListener("change", () => localStorage.setItem("randomMorphs", morphsInput.checked ? "1" : "0"));
+// ---------- dynamic shadows of cars and people (shadows.ts, models/*.6ds) ----------
+let shadows: Shadows | null = null;
+const shadowsInput = $<HTMLInputElement>("shadows");
+shadowsInput.checked = localStorage.getItem("shadows") === "1";
+shadowsInput.addEventListener("change", () => localStorage.setItem("shadows", shadowsInput.checked ? "1" : "0"));
+const _sunDir = new THREE.Vector3();
+function updateShadows() {
+  const m = current;
+  if (!shadows || !m) return;
+  shadows.enabled = shadowsInput.checked;
+  if (!shadows.enabled) return void shadows.update(null, 0, []);
+  // the strongest directional light of the mission = the sun (lights hang under the root, aimed at its origin)
+  let best: THREE.DirectionalLight | null = null;
+  let lum = 0;
+  for (const d of m.globalLight.directionals) {
+    const c = d.light.color;
+    const l = Math.max(c.r, c.g, c.b) * (d.light.intensity / Math.PI);
+    if (d.light.visible && l > lum) {
+      lum = l;
+      best = d.light;
+    }
+  }
+  const sun = best ? best.getWorldPosition(_sunDir).negate() : null;
+  const cars: { tpl: ModelTemplate; matrix: THREE.Matrix4 }[] = [...(ambient?.movingCars ?? [])];
+  for (const d of [driver, parked]) if (d) cars.push({ tpl: d.car.tpl, matrix: d.car.group.matrix });
+  shadows.update(sun, Math.min(1, lum * 1.5) * (1 - 0.8 * nightLevel), cars);
+}
 const _camLocal = new THREE.Vector3();
 const _pumpCar = new THREE.Vector3();
 function updateCarLights() {
@@ -992,12 +1078,23 @@ const pickAt = (ndc: THREE.Vector2) => {
   inspector.show(current, inspector.pick(current, ndc));
 };
 let downAt: { x: number; y: number } | null = null;
-renderer.domElement.addEventListener("pointerdown", (e) => (downAt = { x: e.clientX, y: e.clientY }));
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  downAt = { x: e.clientX, y: e.clientY };
+  // with the mouse locked the button fires right away (and keeps firing an automatic weapon)
+  if (walker && shooting.weapon >= 0 && e.button === 0 && controls.locked) shooting.trigger(true);
+});
+window.addEventListener("pointerup", () => shooting.trigger(false));
 renderer.domElement.addEventListener("pointerup", (e) => {
   if (!downAt || controls.locked || e.button !== 0) return;
   const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
   downAt = null;
   if (moved > 4) return;
+  if (walker && shooting.weapon >= 0) {
+    // a click (not a drag-look) shoots while a weapon is drawn
+    shooting.trigger(true);
+    shooting.trigger(false);
+    return;
+  }
   const r = renderer.domElement.getBoundingClientRect();
   pickAt(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1));
 });
@@ -1006,7 +1103,7 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "KeyI" && (e.target as HTMLElement)?.tagName !== "INPUT") pickAt(new THREE.Vector2(0, 0));
   if (e.code === "Escape" && !controls.locked) inspector.clear();
 });
-document.addEventListener("pointerlockchange", () => ($("crosshair").hidden = !controls.locked));
+document.addEventListener("pointerlockchange", () => ($("crosshair").hidden = !controls.locked && shooting.weapon < 0));
 const layerIds = ["scene4ds", "objects", "cache", "glows"] as const;
 for (const id of layerIds) {
   $<HTMLInputElement>(`lay-${id}`).addEventListener("change", (e) => {
@@ -1328,6 +1425,12 @@ async function open(name: string, keepCamera = false, keepHour = false) {
     particles = new MissionParticles(m.root);
     particles.group.visible = particlesInput.checked;
     await particles.load(m.name).catch((e) => console.warn("particles", e));
+    shadows?.dispose();
+    shadows = new Shadows(m.root);
+    shooting.holes.clear();
+    // parked cars of the mission (not the trams / trains)
+    const moving = new Set(m.vehicles.map((v) => v.placement));
+    void shadows.setStaticCars(m.placements.filter((p) => /00\.4ds$/i.test(p.model) && !moving.has(p)).map((p) => ({ model: p.model, matrix: p.matrix })));
     await spawnPeople(m);
     ambientStatus.textContent = describeAmbient();
     for (const el of document.querySelectorAll<HTMLInputElement>("[data-debug]")) if (el.checked) void debug.setVisible(el.dataset.debug as never, true);
@@ -1497,6 +1600,8 @@ renderer.setAnimationLoop((t) => {
     if (actorSub.textContent !== sub) actorSub.textContent = sub;
   }
   updateCarLights();
+  updateShadows();
+  if (walker) shooting.update(dt);
   if (particles) {
     particles.light = 1 - 0.65 * nightLevel;
     particles.update(dt, camera);
@@ -1541,4 +1646,4 @@ renderer.setAnimationLoop((t) => {
 });
 
 // handy for debugging from the devtools console
-Object.assign(window as unknown as Record<string, unknown>, { viewer: { THREE, scene, camera, controls, renderer, inspector, pickAt, minimap, perf, get walker() { return walker; }, get driver() { return driver; }, get parked() { return parked; }, get mission() { return current; }, get sounds() { return sounds; }, get music() { return music; }, get rain() { return rain; }, get tod() { return tod; }, setHour(h: number) { hour = h; applyHour(); }, get transit() { return transit; }, get doors() { return doors; }, get lamps() { return lamps; }, get ambient() { return ambient; }, carAudio, vehicles, get cutscene() { return cutscene; }, get ride() { return ride; }, get movers() { return movers; }, get animatedObjects() { return animatedObjects; }, get props() { return props; }, get scriptActors() { return scriptActors; }, carLights, get nightLevel() { return nightLevel; }, get sectors() { return sectors; }, get pumps() { return pumps; } } });
+Object.assign(window as unknown as Record<string, unknown>, { viewer: { THREE, scene, camera, controls, renderer, inspector, pickAt, minimap, perf, get walker() { return walker; }, get driver() { return driver; }, get parked() { return parked; }, get mission() { return current; }, get sounds() { return sounds; }, get music() { return music; }, get rain() { return rain; }, get tod() { return tod; }, setHour(h: number) { hour = h; applyHour(); }, get transit() { return transit; }, get doors() { return doors; }, get lamps() { return lamps; }, get ambient() { return ambient; }, carAudio, vehicles, get cutscene() { return cutscene; }, get ride() { return ride; }, get movers() { return movers; }, get animatedObjects() { return animatedObjects; }, get props() { return props; }, get scriptActors() { return scriptActors; }, carLights, get nightLevel() { return nightLevel; }, get sectors() { return sectors; }, get pumps() { return pumps; }, shooting, get shadows() { return shadows; }, get particles() { return particles; } } });

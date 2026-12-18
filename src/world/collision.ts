@@ -140,6 +140,33 @@ export class CollisionWorld {
     return this.groundAt(x, z, maxY) === null ? 0 : this.materials[this.groundTri];
   }
 
+  /** nearest triangle hit by a ray (world space, unit `dir`), walking the grid cells along it */
+  raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): { dist: number; tri: number } | null {
+    const t = this.tri;
+    const seen = new Set<number>();
+    let best = Infinity;
+    let bestTri = -1;
+    const flat = Math.hypot(dir.x, dir.z);
+    const step = CELL * 0.5;
+    const steps = flat < 1e-3 ? 0 : Math.ceil((maxDist * flat) / step);
+    for (let s = 0; s <= steps; s++) {
+      const d = flat < 1e-3 ? 0 : (s * step) / flat; // distance along the ray of this sample
+      if (d > best) break;
+      const x = origin.x + dir.x * d;
+      const z = origin.z + dir.z * d;
+      for (const i of this.query(x, z, step, tmpList)) {
+        if (seen.has(i)) continue;
+        seen.add(i);
+        const hit = rayTriangle(t, i * 9, origin, dir);
+        if (hit !== null && hit < best && hit <= maxDist) {
+          best = hit;
+          bestTri = i;
+        }
+      }
+    }
+    return bestTri < 0 ? null : { dist: best, tri: bestTri };
+  }
+
   /** does a wall (or column) stand within r of a person's body at (x, y feet, z)? world space */
   blocked(x: number, y: number, z: number, r: number): boolean {
     const p = _bp;
@@ -208,6 +235,24 @@ export class CollisionWorld {
 }
 
 const tmpList: number[] = [];
+
+/** distance along a ray to the triangle (Möller–Trumbore, both sides), or null */
+function rayTriangle(t: Float32Array, o: number, org: THREE.Vector3, dir: THREE.Vector3): number | null {
+  const e1x = t[o + 3] - t[o], e1y = t[o + 4] - t[o + 1], e1z = t[o + 5] - t[o + 2];
+  const e2x = t[o + 6] - t[o], e2y = t[o + 7] - t[o + 1], e2z = t[o + 8] - t[o + 2];
+  const px = dir.y * e2z - dir.z * e2y, py = dir.z * e2x - dir.x * e2z, pz = dir.x * e2y - dir.y * e2x;
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (Math.abs(det) < 1e-9) return null;
+  const inv = 1 / det;
+  const sx = org.x - t[o], sy = org.y - t[o + 1], sz = org.z - t[o + 2];
+  const u = (sx * px + sy * py + sz * pz) * inv;
+  if (u < 0 || u > 1) return null;
+  const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+  const v = (dir.x * qx + dir.y * qy + dir.z * qz) * inv;
+  if (v < 0 || u + v > 1) return null;
+  const d = (e2x * qx + e2y * qy + e2z * qz) * inv;
+  return d > 1e-4 ? d : null;
+}
 const _bp = new THREE.Vector3();
 const _bq = new THREE.Vector3();
 

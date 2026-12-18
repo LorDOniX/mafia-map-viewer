@@ -10,7 +10,8 @@
     <div id="app"></div>
     <div id="loadScreen" hidden><canvas></canvas><div class="title"></div></div>
     <img id="shot" alt="" hidden />
-    <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · F = zpět k létání</div>
+    <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · 1–4 zbraň, 0 schovat, klik = výstřel · F = zpět k létání</div>
+    <div id="weaponHud" hidden><canvas></canvas><span></span></div>
     <div id="driveSpeed" hidden>0 km/h</div>
     <div id="actorSub"></div>
     <div id="cutsceneBar" hidden>
@@ -102,6 +103,7 @@
         <label title="V noci svítí autům v provozu i tvému autu přední a zadní světla, před auty je na silnici kužel světla"><input type="checkbox" id="carLights" checked /> světla aut v noci</label>
         <label title="Částicové efekty, které mise umisťuje (effects.bin + tables/effects.tbl): kouř komínů, oheň, fontána, pára lokomotiv"><input type="checkbox" id="particles" /> kouř, oheň a fontány (částice)</label>
         <label title="Objekty, jejichž tvary hra sama prolíná (rmorf.bin): prádlo na šňůrách, vlajky, hadice pump, voda v přístavu"><input type="checkbox" id="randomMorphs" checked /> vlající prádlo a vlajky</label>
+        <label title="Dynamické stíny aut a postav ze stínových těles hry (models/*.6ds) promítnuté podle slunce na zem"><input type="checkbox" id="shadows" /> stíny aut a postav</label>
         <label title="Postavy umístěné v misi (scene2 speciální typ 27) dělají, co jim předepisuje jejich skript: chodí po bodech, kouří, povídají si (titulky)…"><input type="checkbox" id="scriptActors" checked /> postavy mise hrají podle skriptů</label>
         <div id="ambientStatus" class="hint"></div>
       </fieldset>

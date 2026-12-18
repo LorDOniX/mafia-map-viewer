@@ -527,6 +527,10 @@ export class AmbientLife {
     if (this.cars.length) this.driveCars(dt);
     const pts = this.points ?? [];
     for (const w of this.walkers) {
+      if (w.ch.dead) {
+        w.ch.update(dt);
+        continue;
+      }
       w.dist += w.speed * dt;
       for (let guard = 0; guard < 4; guard++) {
         const a = pts[w.from].position;
@@ -545,6 +549,10 @@ export class AmbientLife {
     for (const p of this.performers) p.update(dt);
     if (this.playerCar && this.reactionClips) this.react();
     for (const r of this.reactions) {
+      if (r.ch.dead) {
+        r.ch.update(dt);
+        continue;
+      }
       r.update(dt);
       if (r.done) {
         // stays where it ended up
@@ -576,6 +584,7 @@ export class AmbientLife {
     const dir = _dir.copy(car.dir).multiplyScalar(Math.sign(car.speed) || 1);
     const ahead = car.half + speed * 1.2 + 2;
     const check = (ch: Character): Reaction | null => {
+      if (ch.dead) return null;
       const p = ch.root.position;
       const dx = p.x - car.pos.x;
       const dz = p.z - car.pos.z;

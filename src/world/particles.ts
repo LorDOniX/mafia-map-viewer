@@ -152,14 +152,18 @@ class EmitterRun {
   private readonly sprite: Sprite;
   private readonly matrix: THREE.Matrix4;
   private readonly loop: boolean;
+  /** one-off effect (a bullet hit, a muzzle flash): one burst of particles, then it ends */
+  private readonly burstMode: boolean;
+  private burstDone = false;
 
-  constructor(em: ParticleEmitter, sprite: Sprite, matrix: THREE.Matrix4, loop: boolean) {
+  constructor(em: ParticleEmitter, sprite: Sprite, matrix: THREE.Matrix4, loop: boolean, burst = false) {
     this.em = em;
     this.sprite = sprite;
     this.matrix = matrix;
     this.loop = loop;
+    this.burstMode = burst;
     this.life = em.keys.reduce((s, k) => s + k.duration, 0) || 1;
-    this.max = Math.min(2000, Math.ceil(em.rate * this.life * 1.2) + 4);
+    this.max = Math.min(2000, Math.ceil(em.rate * this.life * 1.2) + (burst ? 64 : 4));
     this.pos = new Float32Array(this.max * 3);
     this.vel = new Float32Array(this.max * 3);
     this.age = new Float32Array(this.max);
@@ -222,7 +226,13 @@ class EmitterRun {
       this.time = em.delay;
       t = 0;
     }
-    if (t >= 0 && (em.emitTime <= 0 || t < em.emitTime)) {
+    if (this.burstMode) {
+      if (!this.burstDone) {
+        this.burstDone = true;
+        const n = Math.round(em.burst + rnd() * em.burstSpread + em.rate * Math.min(em.emitTime, 0.5));
+        for (let i = 0; i < Math.max(1, n); i++) this.spawn();
+      }
+    } else if (t >= 0 && (em.emitTime <= 0 || t < em.emitTime)) {
       this.pending += em.rate * dt;
       while (this.pending >= 1) {
         this.pending--;
@@ -303,6 +313,10 @@ class EmitterRun {
     this.material.uniforms.light.value = light;
   }
 
+  get finished(): boolean {
+    return this.burstMode && this.burstDone && this.count === 0;
+  }
+
   dispose() {
     this.mesh.geometry.dispose();
     this.material.dispose();
@@ -319,10 +333,31 @@ export class MissionParticles {
   private readonly _view = new THREE.Vector3();
   private readonly root: THREE.Object3D;
 
+  /** one-off effects (shooting): shown even with the mission's own effects switched off */
+  private readonly burstGroup = new THREE.Group();
+  private bursts: EmitterRun[] = [];
+
   constructor(root: THREE.Object3D) {
     this.root = root;
     this.group.name = "particles";
-    root.add(this.group);
+    this.burstGroup.name = "particle bursts";
+    root.add(this.group, this.burstGroup);
+  }
+
+  /**
+   * One-off effect of tables/effects.tbl (id = line of effects.txt: 0 blood, 1 hit_stonewall, 14 pistol_muzzle_flash_day…)
+   * at matrix (mission space; the effect's +z = surface normal / shot direction).
+   */
+  async burst(id: number, matrix: THREE.Matrix4) {
+    const def = (await effectTable())[id];
+    if (!def) return;
+    for (const em of def.emitters) {
+      const sprite = await loadSprite(def.model, em.mesh);
+      if (!sprite) continue;
+      const run = new EmitterRun(em, sprite, matrix, false, true);
+      this.bursts.push(run);
+      this.burstGroup.add(run.mesh);
+    }
   }
 
   async load(mission: string) {
@@ -351,14 +386,24 @@ export class MissionParticles {
   }
 
   update(dt: number, camera: THREE.Camera) {
-    if (!this.group.visible) return;
     this.root.worldToLocal(this._view.copy(camera.position));
+    if (this.bursts.length) {
+      for (const e of this.bursts) e.update(dt, this.light, this._view);
+      for (const e of this.bursts.filter((x) => x.finished)) {
+        e.mesh.removeFromParent();
+        e.dispose();
+      }
+      this.bursts = this.bursts.filter((x) => !x.finished);
+    }
+    if (!this.group.visible) return;
     for (const e of this.emitters) e.update(dt, this.light, this._view);
   }
 
   dispose() {
-    for (const e of this.emitters) e.dispose();
+    for (const e of [...this.emitters, ...this.bursts]) e.dispose();
     this.emitters = [];
+    this.bursts = [];
     this.group.removeFromParent();
+    this.burstGroup.removeFromParent();
   }
 }

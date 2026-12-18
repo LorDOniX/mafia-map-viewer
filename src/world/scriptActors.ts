@@ -381,6 +381,7 @@ class Actor {
   }
 
   update(dt: number, env: ScriptActorEnv, all: Map<string, Actor>) {
+    if (this.ch.dead) return; // shot: the script ends here
     this.time += dt;
     this.step(env, all);
     const act = this.queue[0];

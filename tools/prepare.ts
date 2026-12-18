@@ -28,7 +28,7 @@
 //                                 /rmorf.bin       morph frames animated in the mission (laundry…), not used yet
 //                                 /car_table.dat   copy of tables/vehicles.dat per mission, not used
 //                                 /clusters.seg    AI segments ("AISEG-V1.1"), not used
-//   viewer-data/models/<name>.4ds / .5ds           all models (+ the looping animation of 33 of them)
+//   viewer-data/models/<name>.4ds / .5ds / .6ds    all models (+ the looping animation of 33 of them, shadow volumes)
 //   viewer-data/anims/<name>.5ds / .tck            character animations (A4, AC, A3) + their root-motion tracks
 //   viewer-data/sounds/<name>.wav                  all sounds of A0: ambience, cars, dialogue NNNNNNNN.wav
 //   viewer-data/sounds/music/<name>.ogg            music (AB)
@@ -279,7 +279,7 @@ const sources = {
   sounds: new Map<string, string>(),
   music: new Map<string, string>(),
 };
-const EXT = { models: [".4ds", ".5ds"], maps: [".bmp", ".tga"], anims: [".5ds", ".tck"], sounds: [".wav"] } as const;
+const EXT = { models: [".4ds", ".5ds", ".6ds"], maps: [".bmp", ".tga"], anims: [".5ds", ".tck"], sounds: [".wav"] } as const;
 for (const root of roots) {
   for (const dir of list(root)) {
     const d = dir.toLowerCase();

@@ -52,6 +52,10 @@ Misi lze zvolit vlevo nahoře nebo v URL (`#mise08-mesto`). V konzoli je k dispo
 
 **Chůze:** tlačítko „Chodit po mapě“ nebo F – spadneš z místa kamery na zem a chodíš (WASD, Shift běh, mezerník skok, myš rozhlížení). Kolize jsou herní data z `tree.klz` (zem, zdi, boxy budov, sloupy), takže nejde projít zdí ani propadnout pod zem; F vrátí létání. Se zapnutými zvuky jsou slyšet kroky podle povrchu pod nohama (materiál kolize → `materials.def` → zvuky Tommyho bot `f01_*.wav`).
 
+**Střelba:** při chůzi klávesy 1–4 vytáhnou zbraň hry (Colt 1911, Thompson 1927, pumpovací brokovnice, S&W 27 Magnum – jména a zvuky ze `sounds.dat`, ikona z HUD hry), 0 ji schová. Klik střílí (se zamčenou myší drží Thompson dávku). Výstřel má zvuk a záblesk ze `effects.tbl` (denní / noční), kulka letí po kolizích `tree.klz`: podle materiálu zásahu se přehraje zvuk, efekt (jiskry a prach do zdi, tráva, voda…) a zůstane díra (beton, dřevo, plech, sklo – textury hry). Zasažená postava padne mrtvá animací hry podle místa zásahu (hlava / tělo, zepředu / zezadu) s krví, auta dostanou zásah do plechu. Kadence a rozptyl zbraní nejsou v datech, jsou nastavené ručně.
+
+**Stíny:** zaškrtávátko „stíny aut a postav“ – stínová tělesa hry (`models/*.6ds`: karoserie aut, kusy těla po kostech) promítnutá podle slunce mise na zem; v noci zmizí.
+
 **Auto:** tlačítko „Řídit auto“ nebo V – auto se objeví před tebou, nebo na zemi pod kamerou. Výběr: nahoře auta z provozu mise, pod nimi všechna auta hry (jména z `tables/carindex.def`, pod výběrem údaje z herní encyklopedie `carcyclopedia.def` v jazyce titulků). W plyn, S brzda a couvání, A/D zatáčení, mezerník ruční brzda, H klakson, R zpět na kola, O oprava; kamera jede za autem, myší se dá rozhlédnout. V vystoupí, auto zůstane stát a do 10 m se do něj dá znovu nastoupit.
 Rychlost, zrychlení a počet rychlostních stupňů podle výkonu a hmotnosti z `tables/vehicles.bin`; zvuk motoru (se zapnutými zvuky) skládá vrstvy smyček podle otáček jako hra – zvlášť pod plynem, bez plynu a při couvání, volnoběh, řazení, pískání pneumatik, nárazy, sklo. Nárazy promáčknou karoserii v místě nárazu, rozbijí okna a světla; od 50 % poškození se z motoru kouří a auto ztrácí výkon, na 100 % motor odejde.
 
@@ -123,7 +127,10 @@ Prohlížečka modelů: seznam všech `.4ds` s filtrem (`civil`, `*00` = auta), 
 | `src/formats/effects.ts` | `effects.bin` (efekty umístěné v misi), číselník `tables/effects.txt`, částice `tables/effects.tbl` |
 | `src/world/particles.ts` | částice efektů mise (instancované čtverce natočené ke kameře, klíčové snímky, gravitace) |
 | `src/formats/rmorf.ts`, `src/world/randomMorph.ts` | objekty, které hra sama prolíná mezi morph tvary (prádlo, vlajky, voda v přístavu) |
-| `src/formats/soundTables.ts` | `tables/sounds.dat` a `materials.def` – zvuky kroků podle povrchu z `tree.klz` |
+| `src/formats/soundTables.ts` | `tables/sounds.dat` a `materials.def` – zvuky kroků podle povrchu z `tree.klz`, zásahy kulkou |
+| `src/world/shooting.ts` | střelba: zbraně, záblesky, zásahy podle materiálu (efekt, zvuk, díra), smrt postav |
+| `src/formats/shadow6ds.ts`, `src/world/shadows.ts` | stínová tělesa `.6ds` a dynamické stíny aut a postav |
+| `src/formats/aiseg.ts` | `clusters.seg` – oblasti AI, průchody a dveře |
 | `src/ui/loadScreen.ts` | načítací obrazovky a názvy kapitol z `tables/load.def` |
 | `src/ui/shotCompare.ts` | screenshot ze hry přes pohled (prolnutí / rozdíl / rozdělení) |
 | `src/world/debugLayers.ts` | vrstvy „Skrytá data“ |
@@ -141,9 +148,9 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 
 | archiv | obsah | v prohlížečce |
 | --- | --- | --- |
-| A0 | 9 140 zvuků: 6 169 replik `NNNNNNNN.wav` (číslo = ID textu), prostředí, auta, kroky po povrchu, zásahy | prostředí, auta, tramvaje, dveře, **dabing** (skripty postav, cutscény), **kroky** při chůzi; zásahy ne |
-| A1 | mise: `scene2.bin`, `cache.bin`, `scene.4ds/.5ds`, `check.bin`, `road.bin`, `tree.klz`, `effects.bin`, `rmorf.bin`, `car_table.dat`, `clusters.seg` | vše kromě `car_table.dat` (kopie `vehicles.dat`) a `clusters.seg` (navigace AI) |
-| A2 | 3 143 modelů `.4ds` (+ morph targety obličejů), 33 `.5ds`, 37 `.6ds` / 6 `.3ds` (nejspíš zjednodušená auta, `carcyclopedia.def` je uvádí jako `…S.i3d`) | `.4ds` vč. morphu úst, `.5ds`; `.6ds`/`.3ds` ne |
+| A0 | 9 140 zvuků: 6 169 replik `NNNNNNNN.wav` (číslo = ID textu), prostředí, auta, kroky po povrchu, zásahy, zbraně | vše: prostředí, auta, tramvaje, dveře, **dabing** (skripty postav, cutscény), **kroky** při chůzi, **výstřely a zásahy** |
+| A1 | mise: `scene2.bin`, `cache.bin`, `scene.4ds/.5ds`, `check.bin`, `road.bin`, `tree.klz`, `effects.bin`, `rmorf.bin`, `car_table.dat`, `clusters.seg` | vše kromě `car_table.dat` (kopie `vehicles.dat`) |
+| A2 | 3 143 modelů `.4ds` (+ morph targety obličejů), 33 `.5ds`, 37 stínových těles `.6ds` (auta = `…S.i3d` z `carcyclopedia.def`, `shadowman`/`shadowgirl` po kostech), 6 `.3ds` (zdrojové soubory Autodesk 3DS několika rekvizit, hra je nepoužívá) | `.4ds` vč. morphu úst, `.5ds`, `.6ds` jako stíny; `.3ds` ne |
 | A3, A4, AC | animace `.5ds` + root motion `.tck` | ano |
 | A5, A7 | cutscény `.chg`, `.rep` | ano, vč. oddílu replik |
 | A6 | textury `.bmp`/`.tga` + předpřipravené kopie hry (`.dx1`, `.565`…) | BMP/TGA; kopie nejsou potřeba |
@@ -163,8 +170,11 @@ Rozluštěné formáty (podrobnosti v komentářích zdrojáků):
 - **`carcyclopedia.def`**: záznamy 204 B (ID auta = soubor `<id>00.4ds`, model, zjednodušený model `…S.i3d`, jméno, 5 ID názvů barev, ID technických údajů v textdb).
 - **písma `.gmf`**: `GFnt`, velikost buňky, 256 × (u0, v0, u1, šířka) do atlasu `maps/font#.tga`; jen ~100 znaků bez české diakritiky.
 - **`load.def`**: záznamy 68 B (mise, obrázek, ID názvu kapitoly).
+- **`clusters.seg`** („AISEG-V1.1-JIPO“, 53 souborů, všechny přečtené do bajtu): oblasti, kudy AI chodí – `u32 příznaky, f32 poloměr, vec3 střed` (u oblastí jen s dveřmi `0xCDCDCDCD`), `u32 n` + indexy bodů `check.bin`, podle příznaků 40 / 52 / 16 B směrů a šířek, pak `příznaky >> 28` bloků: 1 = dveře (pozice, `char[32]` jméno objektu, výška), 2 = průchod k sousední oblasti (pozice, 3 směry, šířka; někde o 8 B delší – délka se pozná podle platné další oblasti).
+- **`.6ds`** stínová tělesa: `"6DS\0"`, verze 2, FILETIME, počty vrcholů / indexů / objektů, vrcholy, trojúhelníky, objekty (počet vrcholů a trojúhelníků, jméno rámu nebo kosti). Auta mají jeden kus na `BODY`, lidé kus na každou kost.
+- **`materials.def` – zásahy**: pole 1 = zvuk zásahu kulkou (`h_*.wav`), 7 = díra po kulce (2 beton `2dirbet`, 3 dřevo `2dirdre`, 4 plech `2dirple`, 5 sklo `2dirsklo`), 8 = efekt zásahu (`hit_stonewall`, `hit_grass`, `hit_water`…); pole 0, 2–6 jsou další zvuky (náraz auta `c_*`, pád těla `b_*` …).
 
-Nezapojeno: zásahy a střelba (nejsou v prohlížečce), tvary rtů z bajtů 1–5, herní písma (chybí čeština), zjednodušená auta `.6ds`/`.3ds`, `clusters.seg`.
+Nezapojeno: tvary rtů z bajtů 1–5, herní písma (chybí čeština), `.3ds` (hra je nečte). Parametry zbraní (kadence, rozptyl, broky) v datech nejsou (jsou v `game.exe`), prohlížečka je nastavuje ručně; stíny hra kreslí stencilem z těles `.6ds`, prohlížečka stejná tělesa promítá na rovinu země.
 
 ## Stav / TODO
 
@@ -201,6 +211,7 @@ Nezapojeno: zásahy a střelba (nejsou v prohlížečce), tvary rtů z bajtů 1�
 - [x] dabing a pohyb úst: repliky postav ze skriptů (prostorově u mluvčího) i z cutscén (oddíl replik `.rep`, komentář vypravěče), titulky česky / anglicky / německy
 - [x] načítací obrazovky a názvy kapitol (`load.def`), efekty mise ve skrytých datech (`effects.bin`)
 - [x] částice efektů z `effects.tbl` (kouř, oheň, fontána, pára; volba „kouř, oheň a fontány“), vlající prádlo a vlajky (`rmorf.bin`), kroky podle povrchu při chůzi (`materials.def` + `sounds.dat`), encyklopedie aut u výběru auta
+- [x] střelba při chůzi (4 zbraně hry, zvuky, záblesky, zásahy a díry podle povrchu, smrt postav animacemi hry), dynamické stíny aut a postav (`.6ds`), oblasti AI ve skrytých datech (`clusters.seg`)
 
 ## Git
 

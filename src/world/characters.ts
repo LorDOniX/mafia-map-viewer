@@ -129,6 +129,8 @@ export function measureGait(tpl: ModelTemplate, anim: Anim5DS): { speed: number;
 
 /** One animated person: own bone hierarchy + skinned mesh + mixer. */
 export class Character {
+  /** every living character (shadows.ts hangs a shadow on each) */
+  static readonly all = new Set<Character>();
   readonly root = new THREE.Group();
   readonly mixer: THREE.AnimationMixer;
   private action: THREE.AnimationAction | null = null;
@@ -170,10 +172,19 @@ export class Character {
       node.add(new THREE.Mesh(lod0.geometry, lod0.materials.length === 1 ? lod0.materials[0] : lod0.materials));
     }
     this.mixer = new THREE.AnimationMixer(this.root);
+    Character.all.add(this);
   }
+
+  get skeleton(): THREE.Skeleton {
+    return this.mesh.skeleton;
+  }
+
+  /** shot dead (shooting.ts): plays its death clip once, no other animation takes over */
+  dead = false;
 
   /** play a looped clip, starting at a given phase (0..1) */
   play(clip: CharacterClip, phase = 0, timeScale = 1) {
+    if (this.dead) return;
     const action = this.mixer.clipAction(clip.clip);
     action.setLoop(THREE.LoopRepeat, Infinity);
     action.timeScale = timeScale;
@@ -187,6 +198,7 @@ export class Character {
 
   /** play a clip once and hold its last frame */
   playOnce(clip: CharacterClip, timeScale = 1, fade = 0.15) {
+    if (this.dead) return;
     const action = this.mixer.clipAction(clip.clip);
     action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
@@ -200,6 +212,13 @@ export class Character {
     this.mixer.update(dt);
   }
 
+  /** fall dead with the given clip (held on its last frame) */
+  kill(clip: CharacterClip | null) {
+    if (this.dead) return;
+    if (clip) this.playOnce(clip, 1, 0.08);
+    this.dead = true;
+  }
+
   /** lip-sync: 0 = closed (the model as authored) … 1 = jaw fully open; no-op for heads without morphs */
   setMouth(w: number) {
     const i = this.tpl.skin?.mouth;
@@ -208,6 +227,7 @@ export class Character {
   }
 
   dispose() {
+    Character.all.delete(this);
     this.mixer.stopAllAction();
     this.root.removeFromParent();
     this.mesh.skeleton.dispose();

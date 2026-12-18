@@ -5,16 +5,18 @@ import { parseCheckBin, parseRoadBin, parseKlz } from "../formats/navigation.ts"
 import { FrameType } from "../formats/fourds.ts";
 import { ObjectType } from "../formats/scene2.ts";
 import { parseEffectsBin, parseEffectNames } from "../formats/effects.ts";
+import { parseClustersSeg } from "../formats/aiseg.ts";
 
 /**
  * Visualisation of the "invisible" mission data. Every layer is built lazily on first use and
  * lives under the mirrored mission root, so all coordinates stay in mission space.
  */
-export type DebugLayerId = "check" | "road" | "collision" | "sectors" | "markers" | "effects";
+export type DebugLayerId = "check" | "road" | "aiseg" | "collision" | "sectors" | "markers" | "effects";
 
 export const DEBUG_LAYERS: [DebugLayerId, string][] = [
   ["check", "AI cesty chodců a aut (check.bin)"],
   ["road", "křižovatky a body silnic (road.bin)"],
+  ["aiseg", "oblasti AI, průchody a dveře (clusters.seg)"],
   ["collision", "kolize (tree.klz)"],
   ["sectors", "sektory a okludery (scene.4ds)"],
   ["markers", "světla, zvuky, kamery, skripty (scene2.bin)"],
@@ -126,8 +128,61 @@ export class DebugLayers {
         this.status[id] = `${road.crossroads.length} křižovatek (červeně), ${road.waypoints.length} bodů (modře)`;
         break;
       }
-      case "collision":
-        await this.buildCollision(g, base);
+      case "aiseg": {
+        const [buf, cbuf] = await Promise.all([fetchGameFile(`${base}/clusters.seg`), fetchGameFile(`${base}/check.bin`)]);
+        if (!buf) return void (this.status[id] = "clusters.seg v misi není");
+        const areas = parseClustersSeg(buf);
+        const pts = cbuf ? parseCheckBin(cbuf) : [];
+        const rings: number[] = [];
+        const links: number[] = [];
+        const members: number[] = [];
+        const doorPts: number[] = [];
+        let doors = 0;
+        for (const a of areas) {
+          const c = a.centre;
+          if (c && a.radius) {
+            // the area as a ring on the ground
+            const seg = 24;
+            for (let k = 0; k < seg; k++) {
+              const a0 = (k / seg) * Math.PI * 2, a1 = ((k + 1) / seg) * Math.PI * 2;
+              rings.push(c[0] + Math.cos(a0) * a.radius, c[1] + 0.2, c[2] + Math.sin(a0) * a.radius, c[0] + Math.cos(a1) * a.radius, c[1] + 0.2, c[2] + Math.sin(a1) * a.radius);
+            }
+            // its AI path points (only where they really lie in the area – the city files point elsewhere)
+            for (const pi of a.points) {
+              const q = pts[pi]?.position;
+              if (q && Math.hypot(q[0] - c[0], q[2] - c[2]) < a.radius * 3) members.push(c[0], c[1] + 0.2, c[2], q[0], q[1] + 0.3, q[2]);
+            }
+          }
+          const from = c ?? a.passages[0]?.position;
+          for (const p of a.passages) {
+            if (from) links.push(from[0], from[1] + 0.2, from[2], p.position[0], p.position[1] + 0.2, p.position[2]);
+            if (p.door) {
+              doors++;
+              doorPts.push(p.position[0], p.position[1] + 0.2, p.position[2]);
+              const label = textSprite(p.door, 0xffd040);
+              label.position.set(p.position[0], p.position[1] + 1.6, p.position[2]);
+              g.add(label);
+            }
+          }
+        }
+        const lines = (list: number[], color: number) => {
+          if (!list.length) return;
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(list, 3));
+          g.add(new THREE.LineSegments(geo, overlayMaterial(color)));
+        };
+        lines(rings, 0x40e0ff);
+        lines(links, 0xff60ff);
+        lines(members, 0x60ff90);
+        if (doorPts.length) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(doorPts, 3));
+          g.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffd040, size: 1.2, sizeAttenuation: true, fog: false, depthTest: false })));
+        }
+        this.status[id] = `${areas.length} oblastí · tyrkys = oblast, fialová = průchody k sousedům, žlutá = dveře (${doors}), zelená = body AI cest v oblasti`;
+        break;
+      }
+      case "collision":        await this.buildCollision(g, base);
         break;
       case "sectors": {
         const tpl = this.mission.sceneModel;

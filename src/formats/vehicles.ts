@@ -160,6 +160,8 @@ export interface CarCyclopediaEntry {
   name: string;
   colorTexts: number[];
   specText: number;
+  /** shadow volume file in models/ ("fordtruns.6ds") */
+  shadow: string;
 }
 
 /** car id and model base name (lower case: "fordtto", "fordtrun") → entry; the car files are "<id>00.4ds" */
@@ -172,7 +174,7 @@ export function parseCarCyclopedia(buf: ArrayBuffer): Map<string, CarCyclopediaE
     const model = str(b, o + 32, 32).replace(/\.i3d$/i, "").toLowerCase();
     if (!id || id === "-") continue;
     const ints = Array.from({ length: 19 }, (_, i) => v.getInt32(o + 128 + i * 4, true));
-    const e = { name: str(b, o + 96, 32), colorTexts: ints.slice(13, 18).filter((x) => x > 0), specText: ints[18] };
+    const e = { name: str(b, o + 96, 32), colorTexts: ints.slice(13, 18).filter((x) => x > 0), specText: ints[18], shadow: str(b, o + 64, 32).toLowerCase().replace(/\.i3d$/, ".6ds") };
     out.set(id, e);
     if (model && !out.has(model)) out.set(model, e);
   }
