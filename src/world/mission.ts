@@ -7,6 +7,8 @@ import { MergedChunk, isMergeable, mergeBatches } from "./merge.ts";
 import type { DoorDef } from "./doors.ts";
 import { animatedSceneParts, loadObjectAnim, loopsByItself, type AnimatedDef } from "./animated.ts";
 import type { PropDef } from "./props.ts";
+import { RandomMorphs } from "./randomMorph.ts";
+import { parseRmorf } from "../formats/rmorf.ts";
 import { signalColor } from "./signals.ts";
 import { parseScene2, parseCacheBin, ObjectType, LightType, type Scene2, type SceneObject, type CacheObject } from "../formats/scene2.ts";
 import { scriptOf } from "../formats/script.ts";
@@ -69,6 +71,8 @@ export interface LoadedMission {
   animated: AnimatedDef[];
   /** loose physical props (special 35: crates, railings, mailboxes) – props.ts */
   props: PropDef[];
+  /** laundry, flags, harbour water the game morphs by itself (rmorf.bin) */
+  randomMorphs: RandomMorphs | null;
   /** music files (sounds/music/*.ogg, lower case) that the mission scripts start with stream_create */
   scriptMusic: string[];
   /** per-frame update: LOD re-bucketing (throttled internally) */
@@ -116,7 +120,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
   progress(`Načítám ${base}…`, 0);
   perf.reset();
 
-  const [s2buf, cachebuf] = await Promise.all([fetchGameFile(`${base}/scene2.bin`), fetchGameFile(`${base}/cache.bin`)]);
+  const [s2buf, cachebuf, rmorfBuf] = await Promise.all([fetchGameFile(`${base}/scene2.bin`), fetchGameFile(`${base}/cache.bin`), fetchGameFile(`${base}/rmorf.bin`)]);
   if (!s2buf) throw new Error(`${base}/scene2.bin nenalezen`);
   const scene2 = parseScene2(s2buf);
   const scriptMusic = findScriptMusic(s2buf);
@@ -543,8 +547,10 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     const parent = b.meshes[0]?.parent;
     return parent === layers.scene4ds || parent === layers.objects || parent === layers.cache ? (parent as THREE.Group) : null;
   };
+  // objects the game morphs by itself (rmorf.bin) keep their own meshes
+  const randomMorphs = rmorfBuf ? new RandomMorphs(batches, parseRmorf(rmorfBuf)) : null;
   for (const layer of [layers.scene4ds, layers.objects, layers.cache]) {
-    const list = batches.filter((b) => isMergeable(b) && layerOf(b) === layer);
+    const list = batches.filter((b) => isMergeable(b) && layerOf(b) === layer && !randomMorphs?.has(b));
     chunks.push(...mergeBatches(list, layer));
   }
   perf.phase("slučování geometrie");
@@ -599,6 +605,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     movers,
     animated,
     props,
+    randomMorphs,
     scriptMusic,
     doors,
     signals,

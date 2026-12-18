@@ -149,3 +149,32 @@ export function parseCarIndex(buf: ArrayBuffer): Map<string, string> {
   }
   return out;
 }
+
+/**
+ * tables/carcyclopedia.def – the in-game car encyclopedia. 204-byte records (the first is empty, "-"):
+ * char[32] id, char[32] model ("fordTrun.I3D"), char[32] simple model ("fordTrunS.i3d"), char[32] name,
+ * u32[19]: 13 settings, 5 colour name text ids (textdb 3800…), the specification text id (textdb 6000…,
+ * lines separated by "~").
+ */
+export interface CarCyclopediaEntry {
+  name: string;
+  colorTexts: number[];
+  specText: number;
+}
+
+/** car id and model base name (lower case: "fordtto", "fordtrun") → entry; the car files are "<id>00.4ds" */
+export function parseCarCyclopedia(buf: ArrayBuffer): Map<string, CarCyclopediaEntry> {
+  const b = new Uint8Array(buf);
+  const v = new DataView(buf);
+  const out = new Map<string, CarCyclopediaEntry>();
+  for (let o = 0; o + 204 <= b.length; o += 204) {
+    const id = str(b, o, 32).toLowerCase();
+    const model = str(b, o + 32, 32).replace(/\.i3d$/i, "").toLowerCase();
+    if (!id || id === "-") continue;
+    const ints = Array.from({ length: 19 }, (_, i) => v.getInt32(o + 128 + i * 4, true));
+    const e = { name: str(b, o + 96, 32), colorTexts: ints.slice(13, 18).filter((x) => x > 0), specText: ints[18] };
+    out.set(id, e);
+    if (model && !out.has(model)) out.set(model, e);
+  }
+  return out;
+}

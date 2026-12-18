@@ -6,7 +6,7 @@ import { CarAudio } from "./world/carAudio.ts";
 import { Cutscene } from "./world/cutscene.ts";
 import { scriptCutscenes, parseTextDb } from "./formats/cutscene.ts";
 import { scriptOf } from "./formats/script.ts";
-import { parseVehicles, parseCarIndex, type VehicleDef } from "./formats/vehicles.ts";
+import { parseVehicles, parseCarIndex, parseCarCyclopedia, type VehicleDef, type CarCyclopediaEntry } from "./formats/vehicles.ts";
 import { CollisionWorld } from "./world/collision.ts";
 import { loadMission, type LoadedMission } from "./world/mission.ts";
 import { MissionSounds } from "./world/sounds.ts";
@@ -35,6 +35,8 @@ import { LightPool } from "./world/lightpool.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { DebugLayers, DEBUG_LAYERS } from "./world/debugLayers.ts";
 import { AmbientLife } from "./world/ambient.ts";
+import { MissionParticles } from "./world/particles.ts";
+import { parseSoundsDat, parseMaterialsDef, pickSoundFile, type GameSound, type SurfaceMaterial } from "./formats/soundTables.ts";
 import { lightmapsEnabled, setLightmapsEnabled } from "./world/lightmaps.ts";
 import { spawnScenePeople, type Character } from "./world/characters.ts";
 import { perf } from "./world/perf.ts";
@@ -153,6 +155,23 @@ function collisionFor(m: LoadedMission): Promise<CollisionWorld | null> {
   if (!p) collisionCache.set(m, (p = CollisionWorld.build(m)));
   return p;
 }
+// footsteps by surface: klz material → materials.def → sound id (shoes f01) → sounds.dat files
+let stepTables: Promise<{ table: Map<number, GameSound>; materials: SurfaceMaterial[] }> | null = null;
+const SHOES = 1;
+function playFootstep(pos: THREE.Vector3, material: number) {
+  if (!soundsInput.checked) return;
+  stepTables ??= Promise.all([fetchGameFile("tables/sounds.dat"), fetchGameFile("tables/materials.def")]).then(([s, m]) => ({
+    table: s ? parseSoundsDat(s) : new Map<number, GameSound>(),
+    materials: m ? parseMaterialsDef(m) : [],
+  }));
+  const at = pos.clone();
+  void stepTables.then(({ table, materials }) => {
+    const own = materials[material]?.steps[SHOES] ?? -1;
+    const s = table.get(own >= 0 ? own : (materials[1]?.steps[SHOES] ?? -1)); // no material → asphalt
+    const file = s && pickSoundFile(s);
+    if (s && file) void sounds?.playOneShot(file, at, s.far, s.volume);
+  });
+}
 async function startWalking(from?: THREE.Vector3) {
   const m = current;
   if (!m) return;
@@ -175,6 +194,7 @@ async function startWalking(from?: THREE.Vector3) {
     return;
   }
   walker = w;
+  w.onStep = playFootstep;
   walkBtn.classList.add("on");
   walkBtn.textContent = "Zpět k létání (F)";
   $("walkHint").hidden = false;
@@ -383,6 +403,7 @@ function fillCarModels() {
   if (all.length) groups.push(group(`všechna auta (${all.length})`, all));
   carSelect.replaceChildren(...groups);
   if ([...carSelect.options].some((o) => o.value === keep)) carSelect.value = keep;
+  void showCarInfo();
 }
 function carBusNode(): GainNode {
   if (!carBus) {
@@ -410,7 +431,26 @@ function updateCarAudio() {
 carSelect.addEventListener("change", () => {
   localStorage.setItem("carModel", carSelect.value);
   carSelect.blur();
+  void showCarInfo();
 });
+// the game's car encyclopedia (carcyclopedia.def + texts in the subtitle language)
+let cyclopedia: Promise<Map<string, CarCyclopediaEntry>> | null = null;
+async function showCarInfo() {
+  cyclopedia ??= fetchGameFile("tables/carcyclopedia.def").then((b) => (b ? parseCarCyclopedia(b) : new Map()));
+  const [entries, texts] = await Promise.all([cyclopedia, loadSubtitles()]);
+  const e = entries.get(carBase(carSelect.value));
+  const el = $("carInfo");
+  if (!e) {
+    el.textContent = "";
+    el.title = "";
+    return;
+  }
+  const spec = (texts.get(e.specText) ?? "").split("~").filter(Boolean);
+  const colors = e.colorTexts.map((id) => texts.get(id)).filter(Boolean);
+  // short line (power, top speed), everything in the tooltip
+  el.textContent = [e.name, ...spec.filter((s) => /HP|mph/i.test(s))].join(" · ");
+  el.title = [e.name, ...spec, colors.length ? colors.join(", ") : ""].filter(Boolean).join("\n");
+}
 function updateDriveUi() {
   driveBtn.classList.toggle("on", !!driver);
   driveBtn.textContent = driver ? "Vystoupit (V)" : "Řídit auto (V)";
@@ -664,6 +704,17 @@ let nightLevel = 0;
 const carLightsInput = $<HTMLInputElement>("carLights");
 carLightsInput.checked = localStorage.getItem("carLights") !== "0";
 carLightsInput.addEventListener("change", () => localStorage.setItem("carLights", carLightsInput.checked ? "1" : "0"));
+// ---------- particle effects of the mission (particles.ts) ----------
+let particles: MissionParticles | null = null;
+const particlesInput = $<HTMLInputElement>("particles");
+particlesInput.checked = localStorage.getItem("particles") === "1";
+particlesInput.addEventListener("change", () => {
+  localStorage.setItem("particles", particlesInput.checked ? "1" : "0");
+  if (particles) particles.group.visible = particlesInput.checked;
+});
+const morphsInput = $<HTMLInputElement>("randomMorphs");
+morphsInput.checked = localStorage.getItem("randomMorphs") !== "0";
+morphsInput.addEventListener("change", () => localStorage.setItem("randomMorphs", morphsInput.checked ? "1" : "0"));
 const _camLocal = new THREE.Vector3();
 const _pumpCar = new THREE.Vector3();
 function updateCarLights() {
@@ -1273,6 +1324,10 @@ async function open(name: string, keepCamera = false, keepHour = false) {
     updatePlanesUi();
     sectors = new SectorCulling(m);
     sectors.enabled = sectorsInput.checked;
+    particles?.dispose();
+    particles = new MissionParticles(m.root);
+    particles.group.visible = particlesInput.checked;
+    await particles.load(m.name).catch((e) => console.warn("particles", e));
     await spawnPeople(m);
     ambientStatus.textContent = describeAmbient();
     for (const el of document.querySelectorAll<HTMLInputElement>("[data-debug]")) if (el.checked) void debug.setVisible(el.dataset.debug as never, true);
@@ -1414,6 +1469,10 @@ renderer.setAnimationLoop((t) => {
   transit?.update(dt);
   movers?.update(dt, hour, driver ? { pos: driver.pos, heading: driver.heading, speed: driver.speed } : null);
   animatedObjects?.update(dt);
+  if (current?.randomMorphs) {
+    current.randomMorphs.enabled = morphsInput.checked;
+    current.randomMorphs.update(dt);
+  }
   if (props?.count && (driver || walker)) {
     const keep = props.update(dt, driver ? { pos: driver.pos, heading: driver.heading, speed: driver.speed, length: driver.length } : null, walker ? walker.pos : null);
     if (driver && keep < 1) driver.speed *= keep;
@@ -1438,6 +1497,10 @@ renderer.setAnimationLoop((t) => {
     if (actorSub.textContent !== sub) actorSub.textContent = sub;
   }
   updateCarLights();
+  if (particles) {
+    particles.light = 1 - 0.65 * nightLevel;
+    particles.update(dt, camera);
+  }
   if (pumps && current) pumps.update(Math.min(dt, 0.1), driver ? { pos: _pumpCar.set(driver.pos.x, driver.pos.y, -driver.pos.z), speed: driver.speed } : null);
   sectors?.update(camera);
   for (const c of scenePeople) c.update(dt);

@@ -262,7 +262,7 @@ export class MissionSounds {
   }
 
   /** short positional effect (door opening …), world position; only while sounds are on */
-  async playOneShot(file: string, at: THREE.Vector3, range = 30) {
+  async playOneShot(file: string, at: THREE.Vector3, range = 30, volume = 1) {
     if (!this.enabled) return;
     const buffer = await loadBuffer(this.listener.context, file.toLowerCase());
     if (!buffer || !this.enabled) return;
@@ -271,7 +271,7 @@ export class MissionSounds {
     a.setRefDistance(2);
     a.setMaxDistance(range);
     a.setBuffer(buffer);
-    a.setVolume(this.master);
+    a.setVolume(this.master * volume);
     a.position.copy(at);
     this.group.add(a);
     a.updateMatrixWorld(true);

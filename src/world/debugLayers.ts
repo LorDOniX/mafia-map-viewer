@@ -201,7 +201,7 @@ export class DebugLayers {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
         g.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffa040, size: 1.5, sizeAttenuation: true, fog: false, depthTest: false })));
-        this.status[id] = `${list.length} efektů (částice z effects.tbl se nekreslí, jen místa)`;
+        this.status[id] = `${list.length} efektů (částice: volba „kouř, oheň a fontány“)`;
         break;
       }
     }

@@ -23,6 +23,9 @@ export class Walker {
   private readonly camera: THREE.Camera;
   private readonly keys: ReadonlySet<string>;
   private near: number[] = [];
+  /** called on every footstep (and landing) with the feet position and the surface material (materials.def) */
+  onStep: ((pos: THREE.Vector3, material: number) => void) | null = null;
+  private stride = 0;
 
   constructor(world: CollisionWorld, camera: THREE.Camera, keys: ReadonlySet<string>) {
     this.world = world;
@@ -60,6 +63,8 @@ export class Walker {
       .addScaledVector(fwd, (k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0))
       .addScaledVector(right, (k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0));
     if (move.lengthSq() > 0) move.normalize().multiplyScalar((k.has("ShiftLeft") || k.has("ShiftRight") ? RUN : WALK) * dt);
+    const running = k.has("ShiftLeft") || k.has("ShiftRight");
+    const startX = this.pos.x, startZ = this.pos.z;
 
     if (k.has("Space") && this.grounded) {
       this.vy = JUMP;
@@ -84,10 +89,18 @@ export class Walker {
     const ground = this.world.groundAt(this.pos.x, this.pos.z, this.pos.y + (this.grounded ? STEP : 0.05));
     const nextY = this.pos.y + this.vy * dt;
     if (ground !== null && nextY <= ground) {
+      const landed = !this.grounded && this.vy < -4;
       this.pos.y = ground;
       this.vy = 0;
       this.grounded = true;
       this.lastSafe.copy(this.pos);
+      if (landed) this.footstep();
+      // a step every stride of real movement (walls stop the counting too)
+      this.stride += Math.hypot(this.pos.x - startX, this.pos.z - startZ);
+      if (this.stride >= (running ? 2.6 : 1.8)) {
+        this.stride = 0;
+        this.footstep();
+      }
     } else {
       this.pos.y = nextY;
       this.grounded = false;
@@ -97,6 +110,11 @@ export class Walker {
       this.pos.copy(this.lastSafe);
       this.vy = 0;
     }
+  }
+
+  private footstep() {
+    if (!this.onStep) return;
+    this.onStep(this.pos, this.world.materialAt(this.pos.x, this.pos.z, this.pos.y + 0.1));
   }
 
   private pushOutOfWalls() {

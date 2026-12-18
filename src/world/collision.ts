@@ -42,14 +42,17 @@ export class CollisionWorld {
   readonly tri: Float32Array;
   /** unit normal per triangle */
   readonly normals: Float32Array;
+  /** surface material per triangle (tables/materials.def index; byte 3 of the klz properties) */
+  readonly materials: Uint8Array;
   readonly cylinders: { x: number; z: number; r: number; y0: number; y1: number }[];
   private grid = new Map<number, number[]>();
   private cylGrid = new Map<number, number[]>();
   private stamp: Uint32Array;
   private stampId = 1;
 
-  private constructor(tri: number[], cylinders: CollisionWorld["cylinders"]) {
+  private constructor(tri: number[], materials: number[], cylinders: CollisionWorld["cylinders"]) {
     this.tri = new Float32Array(tri);
+    this.materials = new Uint8Array(materials);
     const n = this.tri.length / 9;
     this.normals = new Float32Array(n * 3);
     this.stamp = new Uint32Array(n);
@@ -117,12 +120,24 @@ export class CollisionWorld {
   groundAt(x: number, z: number, maxY: number, minNormalY = 0.45): number | null {
     let best: number | null = null;
     const t = this.tri;
+    this.groundTri = -1;
     for (const i of this.query(x, z, 0.01, tmpList)) {
       if (this.normals[i * 3 + 1] < minNormalY && this.normals[i * 3 + 1] > -minNormalY) continue; // walls
       const y = rayDownTriangle(t, i * 9, x, z);
-      if (y !== null && y <= maxY && (best === null || y > best)) best = y;
+      if (y !== null && y <= maxY && (best === null || y > best)) {
+        best = y;
+        this.groundTri = i;
+      }
     }
     return best;
+  }
+
+  /** triangle found by the last groundAt (-1 = none) */
+  groundTri = -1;
+
+  /** surface material under (x, z) – see groundAt; 0 = none */
+  materialAt(x: number, z: number, maxY: number): number {
+    return this.groundAt(x, z, maxY) === null ? 0 : this.materials[this.groundTri];
   }
 
   /** does a wall (or column) stand within r of a person's body at (x, y feet, z)? world space */
@@ -153,14 +168,17 @@ export class CollisionWorld {
     await Promise.all([...links].map(async (l) => resolved.set(l, await resolve(l))));
     const t0 = performance.now();
     const tri: number[] = [];
+    const mats: number[] = [];
     const v = new THREE.Vector3();
+    const material = (props: number) => (props >>> 24) & 0xff;
     const flip = (p: THREE.Vector3) => tri.push(p.x, p.y, -p.z); // mission local → three world
     for (const f of klz.faces) {
       const r = resolved.get(f.link);
       if (!r || f.v.some((i) => i >= r.pos.count)) continue;
       for (const i of f.v) flip(v.fromBufferAttribute(r.pos, i).applyMatrix4(r.matrix));
+      mats.push(material(f.props));
     }
-    const boxTris = (min: number[], max: number[], m?: THREE.Matrix4) => {
+    const boxTris = (min: number[], max: number[], props: number, m?: THREE.Matrix4) => {
       const c: THREE.Vector3[] = [];
       for (let i = 0; i < 8; i++) {
         const p = new THREE.Vector3(i & 1 ? max[0] : min[0], i & 2 ? max[1] : min[1], i & 4 ? max[2] : min[2]);
@@ -172,17 +190,18 @@ export class CollisionWorld {
         [0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3],
       ]) {
         for (const k of [a, b, cc, a, cc, d]) flip(c[k]);
+        mats.push(material(props), material(props));
       }
     };
-    for (const a of klz.aabbs) boxTris(a.min, a.max);
-    for (const o of klz.obbs) boxTris(o.min, o.max, new THREE.Matrix4().fromArray(o.transform));
+    for (const a of klz.aabbs) boxTris(a.min, a.max, a.props);
+    for (const o of klz.obbs) boxTris(o.min, o.max, o.props, new THREE.Matrix4().fromArray(o.transform));
     const cylinders: CollisionWorld["cylinders"] = [];
     for (const c of klz.cylinders) {
       const r = await resolve(c.link);
       const y = r ? new THREE.Vector3().setFromMatrixPosition(r.matrix).y : -1e6;
       cylinders.push({ x: c.position[0], z: -c.position[1], r: c.radius, y0: y - 1, y1: r ? y + 8 : 1e6 });
     }
-    const w = new CollisionWorld(tri, cylinders);
+    const w = new CollisionWorld(tri, mats, cylinders);
     console.info(`kolize: ${w.tri.length / 9} trojúhelníků, ${cylinders.length} válců, ${(performance.now() - t0).toFixed(0)} ms`);
     return w;
   }

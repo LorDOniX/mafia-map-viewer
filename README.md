@@ -50,9 +50,9 @@ Dev server servíruje herní soubory na `/game/...` (case-insensitive), nejdří
 Držet myš = rozhlížení · WASD = pohyb · Q/E = dolů/nahoru · Shift = rychle · Ctrl = pomalu · L nebo checkbox = zámek myši (pohyb myši otáčí kamerou, Esc uvolní) · kolečko = základní rychlost.
 Misi lze zvolit vlevo nahoře nebo v URL (`#mise08-mesto`). V konzoli je k dispozici `viewer` (scene, camera, mission).
 
-**Chůze:** tlačítko „Chodit po mapě“ nebo F – spadneš z místa kamery na zem a chodíš (WASD, Shift běh, mezerník skok, myš rozhlížení). Kolize jsou herní data z `tree.klz` (zem, zdi, boxy budov, sloupy), takže nejde projít zdí ani propadnout pod zem; F vrátí létání.
+**Chůze:** tlačítko „Chodit po mapě“ nebo F – spadneš z místa kamery na zem a chodíš (WASD, Shift běh, mezerník skok, myš rozhlížení). Kolize jsou herní data z `tree.klz` (zem, zdi, boxy budov, sloupy), takže nejde projít zdí ani propadnout pod zem; F vrátí létání. Se zapnutými zvuky jsou slyšet kroky podle povrchu pod nohama (materiál kolize → `materials.def` → zvuky Tommyho bot `f01_*.wav`).
 
-**Auto:** tlačítko „Řídit auto“ nebo V – auto se objeví před tebou, nebo na zemi pod kamerou. Výběr: nahoře auta z provozu mise, pod nimi všechna auta hry (jména z `tables/carindex.def`). W plyn, S brzda a couvání, A/D zatáčení, mezerník ruční brzda, H klakson, R zpět na kola, O oprava; kamera jede za autem, myší se dá rozhlédnout. V vystoupí, auto zůstane stát a do 10 m se do něj dá znovu nastoupit.
+**Auto:** tlačítko „Řídit auto“ nebo V – auto se objeví před tebou, nebo na zemi pod kamerou. Výběr: nahoře auta z provozu mise, pod nimi všechna auta hry (jména z `tables/carindex.def`, pod výběrem údaje z herní encyklopedie `carcyclopedia.def` v jazyce titulků). W plyn, S brzda a couvání, A/D zatáčení, mezerník ruční brzda, H klakson, R zpět na kola, O oprava; kamera jede za autem, myší se dá rozhlédnout. V vystoupí, auto zůstane stát a do 10 m se do něj dá znovu nastoupit.
 Rychlost, zrychlení a počet rychlostních stupňů podle výkonu a hmotnosti z `tables/vehicles.bin`; zvuk motoru (se zapnutými zvuky) skládá vrstvy smyček podle otáček jako hra – zvlášť pod plynem, bez plynu a při couvání, volnoběh, řazení, pískání pneumatik, nárazy, sklo. Nárazy promáčknou karoserii v místě nárazu, rozbijí okna a světla; od 50 % poškození se z motoru kouří a auto ztrácí výkon, na 100 % motor odejde.
 
 **Tramvaj / nadzemka:** tlačítko „Svézt se tramvají“ nebo T – nastoupíš do nejbližší tramvaje nebo vlaku nadzemky a vezeš se po kolejích, zastavuje na zastávkách. C přepíná místo (vpředu, u okna, vzadu, zvenku), N přestoupí do dalšího vozu, myš rozhlížení, T vystoupí vedle vozu. Nahoře rychlost a vzdálenost k další zastávce; zvuk jízdy, zvonění a brzd ze `sounds/tram*.wav`.
@@ -60,6 +60,9 @@ Rychlost, zrychlení a počet rychlostních stupňů podle výkonu a hmotnosti z
 **Hodiny, letadla, vagóny:** ručičky hodin (rámy „Mala“, „Velka“, „Sekundova“ – věž na letišti v mise10-letiste, hodiny v bance mise19) jdou podle posuvníku času dne; směr ciferníku se najde paprskem do zdi za ručičkami. Letadla (speciální typ 22) tlačítkem „Vzlétnout letadla“ vzlétnou a létají po vzdušné trase z check.bin (body typu 4 ve výšce ~32 m kolem letiště), s točícími se vrtulemi a zvukem motoru; „Sledovat“ = kamera za letadlem. UFO v extreme krouží nad mapou. Vagóny (speciální typ 30, mise15-pristav) jde autem odtlačit po koleji z check.bin až k zarážce.
 
 **Animované objekty:** modely, které mají ve 4DS příznak „animovaný“, přehrávají dokola svou animaci `models/<jméno>.5ds` (A2): ventilátory v Salieriho baru, větrníky u silnic, kolo parníku, vlajka, plachetnice a ubíhající pobřeží v mise14-parnik, plamínky svíček a petrolejky, pavučina… Mise se souborem `scene.5ds` (A1) takhle animují i rámy svého scene.4ds, pokud animace sama tvoří smyčku. Brána na letišti (mise10/16) se jen jednou trhne při nárazu ze skriptu, proto zůstává v klidu. Čte se i stará verze 5DS 4 (mávání křídel racka, poblikávání plamínku svíčky 9svicen2), jen tyhle modely žádná mapa nepoužívá a nemají příznak „animovaný“ (racci v mise15 jsou ve skutečnosti jen zvuky). Verzi 11 (zvedací mosty v mise13) prohlížečka nečte, mosty už hýbe `doors.ts`.
+Objekty z `rmorf.bin` mise (prádlo na šňůrách, vlajky na autodromu a letišti, hadice pump v motorestu, voda v přístavu) se samy prolínají mezi svými morph tvary jako ve hře (zaškrtávátko „vlající prádlo a vlajky“).
+
+**Částice:** efekty, které mise umisťuje (`effects.bin`), se dají zapnout zaškrtávátkem „kouř, oheň a fontány (částice)“ – kouř u Salieriho baru a restaurace, oheň v sudu, fontána ve vile, pára lokomotiv, kouř parníku. Nastavení částic je z `tables/effects.tbl`, sprity z modelů efektů (animované plameny, kouř s maskou průhlednosti); ve výchozím stavu vypnuto, protože význam několika hodnot je jen odvozený.
 
 **Volné předměty:** bedny, zábradlí, poštovní schránky, plechovky a prkna plotu (scene2 speciální typ 35, ve FREERIDE jich je 286) se dají autem rozházet: odletí podle své hmotnosti ze speciálních dat (15–60 kg), převalují se a dopadnou na nejbližší stěnu, bedny ze stohu spadnou, když vyrazíš tu spodní. Při chůzi do nich jde kopnout nebo je postrkovat. Auto se o ně trochu přibrzdí. Na původní místa se vrátí po novém načtení mapy.
 
@@ -117,7 +120,10 @@ Prohlížečka modelů: seznam všech `.4ds` s filtrem (`civil`, `*00` = auta), 
 | `src/world/transit.ts`, `src/controls/ride.ts` | tramvaje a nadzemka po kolejích, jízda jako pasažér |
 | `src/formats/cutscene.ts`, `src/world/cutscene.ts` | cutscény: `.rep` záznamy, `.chg` změny scény, titulky; přehrávač (kamera Hermite, postavy, zvuky, repliky s pohybem úst) |
 | `src/world/speech.ts` | repliky: dabing `sounds/NNNNNNNN.wav` + pohyb úst `tables/dat/NNNNNNNN.dat` (morph úst hlavy) |
-| `src/formats/effects.ts` | `effects.bin` (efekty umístěné v misi) + číselník `tables/effects.txt` |
+| `src/formats/effects.ts` | `effects.bin` (efekty umístěné v misi), číselník `tables/effects.txt`, částice `tables/effects.tbl` |
+| `src/world/particles.ts` | částice efektů mise (instancované čtverce natočené ke kameře, klíčové snímky, gravitace) |
+| `src/formats/rmorf.ts`, `src/world/randomMorph.ts` | objekty, které hra sama prolíná mezi morph tvary (prádlo, vlajky, voda v přístavu) |
+| `src/formats/soundTables.ts` | `tables/sounds.dat` a `materials.def` – zvuky kroků podle povrchu z `tree.klz` |
 | `src/ui/loadScreen.ts` | načítací obrazovky a názvy kapitol z `tables/load.def` |
 | `src/ui/shotCompare.ts` | screenshot ze hry přes pohled (prolnutí / rozdíl / rozdělení) |
 | `src/world/debugLayers.ts` | vrstvy „Skrytá data“ |
@@ -135,25 +141,30 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 
 | archiv | obsah | v prohlížečce |
 | --- | --- | --- |
-| A0 | 9 140 zvuků: 6 169 replik `NNNNNNNN.wav` (číslo = ID textu), prostředí, auta, kroky po povrchu, zásahy | prostředí, auta, tramvaje, dveře, **dabing** (skripty postav, cutscény); kroky a zásahy zatím ne |
-| A1 | mise: `scene2.bin`, `cache.bin`, `scene.4ds/.5ds`, `check.bin`, `road.bin`, `tree.klz`, `effects.bin`, `rmorf.bin`, `car_table.dat`, `clusters.seg` | vše kromě `rmorf.bin`, `car_table.dat`, `clusters.seg` |
+| A0 | 9 140 zvuků: 6 169 replik `NNNNNNNN.wav` (číslo = ID textu), prostředí, auta, kroky po povrchu, zásahy | prostředí, auta, tramvaje, dveře, **dabing** (skripty postav, cutscény), **kroky** při chůzi; zásahy ne |
+| A1 | mise: `scene2.bin`, `cache.bin`, `scene.4ds/.5ds`, `check.bin`, `road.bin`, `tree.klz`, `effects.bin`, `rmorf.bin`, `car_table.dat`, `clusters.seg` | vše kromě `car_table.dat` (kopie `vehicles.dat`) a `clusters.seg` (navigace AI) |
 | A2 | 3 143 modelů `.4ds` (+ morph targety obličejů), 33 `.5ds`, 37 `.6ds` / 6 `.3ds` (nejspíš zjednodušená auta, `carcyclopedia.def` je uvádí jako `…S.i3d`) | `.4ds` vč. morphu úst, `.5ds`; `.6ds`/`.3ds` ne |
 | A3, A4, AC | animace `.5ds` + root motion `.tck` | ano |
 | A5, A7 | cutscény `.chg`, `.rep` | ano, vč. oddílu replik |
 | A6 | textury `.bmp`/`.tga` + předpřipravené kopie hry (`.dx1`, `.565`…) | BMP/TGA; kopie nejsou potřeba |
 | a8 | oficiální patch (modely, mapy, tabulky) | ano (přepisuje předchozí) |
 | A9 | uložené hry, systémové soubory | ne (nic k zobrazení) |
-| AA | tabulky: `vehicles.bin`, titulky `textdb_cz/en/de.def`, pohyb úst `tables/dat/*.dat`, `load.def`, `effects.txt/.tbl`, `sounds.dat`, `voices.def`, `materials.def`, encyklopedie aut a postav, písma `.gmf`, menu… | auta, titulky (volba jazyka), pohyb úst, načítací obrazovky, číselník efektů |
+| AA | tabulky: `vehicles.bin`, titulky `textdb_cz/en/de.def`, pohyb úst `tables/dat/*.dat`, `load.def`, `effects.txt/.tbl`, `sounds.dat`, `voices.def`, `materials.def`, encyklopedie aut a postav, písma `.gmf`, menu… | auta, titulky (volba jazyka), pohyb úst, načítací obrazovky, částice efektů, zvuky kroků, encyklopedie aut; písma ne (nemají české znaky) |
 | AB | hudba `.ogg` | ano |
 
 Rozluštěné formáty (podrobnosti v komentářích zdrojáků):
 
-- **pohyb úst** `tables/dat/NNNNNNNN.dat`: `u32 snímků, u32 1`, pak 8 B na snímek (25 fps = jeden na 40 ms nahrávky); bajt 0 = otevření úst (koreluje s hlasitostí), bajty 1–5 další plynulé kanály s neznámým významem, 6–7 vždy 1. Hlavy postav mají morph (4DS SingleMorph `base`): 5 targetů ve 3 kanálech, kanál 0 = ústa (target 1 = otevřená čelist), 1–2 nejspíš víčka a obočí.
+- **pohyb úst** `tables/dat/NNNNNNNN.dat`: `u32 snímků, u32 1`, pak 8 B na snímek (25 fps = jeden na 40 ms nahrávky); bajt 0 = otevření úst (koreluje s hlasitostí 0,46), 6–7 vždy 1. Bajty 1–5 jsou plynulé kanály: 4 je skoro vždy 255, 1 jde proti bajtu 0 (−0,45) a slabě s nízkými frekvencemi hlasu (+0,13), ostatní s hlasem nesouvisí – tvary rtů se z nich spolehlivě určit nedají, proto se nepoužívají. Hlavy postav mají morph (4DS SingleMorph `base`): 5 targetů ve 3 kanálech; kanál 0 = ústa (t1 otevřená čelist 4,4 cm, t2 roztažené rty, t3 úsměv, t4 našpulení), kanály 1–2 víčka a obočí (nahoru / dolů).
 - **oddíl replik v `.rep`** (posledních `header[8]` bajtů): `u32 n1, n2, n3`; `n1` × 36 B (čas, mluvčí, ID textu; ID 1 = jméno herce), `n2` × 12 B komentář vypravěče (čas, délka, ID), `n3` × 44 B předmět v ruce (od, do, kost ruky, příznaky).
 - **`effects.bin`**: kusy `u16 typ + u32 velikost`; 1000 = efekt (matice 4×4 + ID z `effects.txt`), 1001 = jméno objektu.
+- **`effects.tbl`** (93 efektů v pořadí `effects.txt`): stejné kusy; efekt = jméno, model s částicemi (`smoke_particle.I3D` = `.4ds` se čtverci), emitory; emitor = rám modelu, 20 hodnot (posun a jeho rozptyl, velikost, průhlednost, částic za sekundu, zpoždění, doba vypouštění), rychlost + rozptyl, a klíčové snímky (trvání v ms, velikost, průhlednost, rotace, příznak 2 = gravitace). Význam odvozený z dat; první tři hodnoty klíčového snímku (u kouře 0, −15, 0) nejsou rychlost a nepoužívají se.
+- **`rmorf.bin`** (12 misí): skupiny „objekt.rám“ (rám scene.4ds bez tečky), čas prolnutí v ms + náhodný přídavek, příznak 0x80 = tvary popořadě (vlajky); rámy jsou 4DS Morph s klidovým tvarem v targetu 0.
+- **`sounds.dat`**: 26 kategorií, 311 zvuků (jméno, ID, soubory s kumulativní šancí v %, bloky 36 B: blízká/daleká vzdálenost, hlasitost). **`materials.def`**: záznamy 368 B, jméno povrchu a v polích 68–81 ID zvuku kroku pro boty `f00`–`f13`. Materiál trojúhelníku kolize je bajt 3 vlastností v `tree.klz`.
+- **`carcyclopedia.def`**: záznamy 204 B (ID auta = soubor `<id>00.4ds`, model, zjednodušený model `…S.i3d`, jméno, 5 ID názvů barev, ID technických údajů v textdb).
+- **písma `.gmf`**: `GFnt`, velikost buňky, 256 × (u0, v0, u1, šířka) do atlasu `maps/font#.tga`; jen ~100 znaků bez české diakritiky.
 - **`load.def`**: záznamy 68 B (mise, obrázek, ID názvu kapitoly).
 
-Ještě nezapojeno: částice efektů (`effects.tbl`), vlající prádlo (`rmorf.bin`), kroky podle povrchu (`materials.def` + zvuky `f#_*.wav`), význam bajtů 1–5 pohybu úst (tvary rtů), encyklopedie aut/postav, herní písma.
+Nezapojeno: zásahy a střelba (nejsou v prohlížečce), tvary rtů z bajtů 1–5, herní písma (chybí čeština), zjednodušená auta `.6ds`/`.3ds`, `clusters.seg`.
 
 ## Stav / TODO
 
@@ -189,6 +200,7 @@ Ještě nezapojeno: částice efektů (`effects.tbl`), vlající prádlo (`rmorf
 - [x] porovnání se hrou: screenshot přes pohled (prolnutí / rozdíl / rozdělení, Ctrl+V), přepínač **originální data hry (bez modů)** – modely, textury a mise přímo z DTA (`orig/…` v dev serveru)
 - [x] dabing a pohyb úst: repliky postav ze skriptů (prostorově u mluvčího) i z cutscén (oddíl replik `.rep`, komentář vypravěče), titulky česky / anglicky / německy
 - [x] načítací obrazovky a názvy kapitol (`load.def`), efekty mise ve skrytých datech (`effects.bin`)
+- [x] částice efektů z `effects.tbl` (kouř, oheň, fontána, pára; volba „kouř, oheň a fontány“), vlající prádlo a vlajky (`rmorf.bin`), kroky podle povrchu při chůzi (`materials.def` + `sounds.dat`), encyklopedie aut u výběru auta
 
 ## Git
 
