@@ -106,6 +106,8 @@ export interface Frame4DS {
   billboardAxis?: number;
   /** SingleMesh / SingleMorph skinning, one entry per LOD */
   skin?: SkinLod[];
+  /** Morph / SingleMorph targets (faces) */
+  morph?: Morph4DS;
   /** Joint frames: index of the bone in the skin's bone list */
   boneId?: number;
   /** lens flare / glow sprites (visual type Lens) */
@@ -209,22 +211,47 @@ function readSingleMesh(r: BinaryReader, numLods: number): SkinLod[] {
   return lods;
 }
 
-function skipMorph(r: BinaryReader): void {
-  const numTargets = r.u8();
-  if (numTargets === 0) return;
-  const numChannels = r.u8();
+/**
+ * Morph targets (faces of characters: lip-sync / expressions, also some animated props).
+ * Per LOD and channel: the morphed vertices (indices into the LOD's vertex list) and for every target their
+ * position + normal. A channel is one independently weighted group (e.g. mouth, eyes).
+ */
+export interface Morph4DS {
+  targets: number;
+  channels: number;
+  /** per LOD, per channel */
+  lods: MorphChannel[][];
+}
+export interface MorphChannel {
+  /** vertex × target × (px py pz nx ny nz) */
+  data: Float32Array;
+  /** LOD vertex index of every morphed vertex (null = the first n vertices) */
+  indices: Uint16Array | null;
+  count: number;
+}
+
+function readMorph(r: BinaryReader): Morph4DS | undefined {
+  const targets = r.u8();
+  if (targets === 0) return undefined;
+  const channels = r.u8();
   const numLods = r.u8();
+  const lods: MorphChannel[][] = [];
   for (let l = 0; l < numLods; l++) {
-    for (let c = 0; c < numChannels; c++) {
-      const nv = r.u16();
-      if (nv > 0) {
-        r.skip(nv * numTargets * 24);
-        const hasIndices = r.u8();
-        if (hasIndices) r.skip(nv * 2);
+    const list: MorphChannel[] = [];
+    for (let c = 0; c < channels; c++) {
+      const count = r.u16();
+      let data: Float32Array = new Float32Array(0);
+      let indices: Uint16Array | null = null;
+      if (count > 0) {
+        data = r.f32array(count * targets * 6);
+        if (r.u8()) indices = r.u16array(count);
       }
+      list.push({ data, indices, count });
     }
+    lods.push(list);
   }
-  r.skip(24 + 12 + 4);
+  r.skip(24 + 12 + 4); // bbox, centre, radius
+  return { targets, channels, lods };
 }
 
 function readFrame(r: BinaryReader, index: number): Frame4DS {
@@ -263,7 +290,7 @@ function readFrame(r: BinaryReader, index: number): Frame4DS {
         case VisualType.SingleMorph:
           readObject(r, f);
           f.skin = readSingleMesh(r, f.lods!.length);
-          skipMorph(r);
+          f.morph = readMorph(r);
           break;
         case VisualType.Billboard:
           readObject(r, f);
@@ -272,7 +299,7 @@ function readFrame(r: BinaryReader, index: number): Frame4DS {
           break;
         case VisualType.Morph:
           readObject(r, f);
-          skipMorph(r);
+          f.morph = readMorph(r);
           break;
         case VisualType.Lens: {
           const n = r.u8();

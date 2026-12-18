@@ -2,7 +2,7 @@
 //   loaddifferences "difXX.chg" / recloadfull "recordXX.rep" / recwaitforend / recunload / cleardifferences
 //
 // .rep (all little endian):
-//   u32 header[9]: [2] actor key bytes, [3] actor count, [5] eye keys, [6] target keys
+//   u32 header[9]: [2] actor key bytes, [3] actor count, [5] eye keys, [6] target keys, [8] dialogue section bytes
 //   0x60 u32 animation count, 0x68 animations: u32 index + char[48] ("Mise02a_TomZacatek.I3D" → anims/*.5ds)
 //   actors × 108 B: char[36] object ("FMVTommyTAXIDRIVER", "FMVtaxi.DOOR0" = frame of an object), char[36] alias,
 //     u32 key size by key type 0..3 (humans 8/40/44/56, objects 8/92), u32, u32 duration ms, u32 kind (2 human,
@@ -15,6 +15,11 @@
 //     type 8 = first key of a shot, 1 = key, 2 = cut, 4 = last key of the shot before the cut
 //   u32 0, u32 a, u32 b, u32 c; a bytes (unknown), b/40 commands (u32 time + char[36]: PlayMusic0, …),
 //     c/40 sound events (u32 time, u32 0 start / 1 stop, char[32] sound object name)
+//   dialogue section (the last header[8] bytes): u32 n1, u32 n2, u32 n3;
+//     n1 × 36 B: u32 time ms, u32 speaker, u32 text id (1 = names the speaker: char[24] actor at +12,
+//       0 / 0xffffffff = none) – the line is sounds/NNNNNNNN.wav (A0) with lip-sync tables/dat/NNNNNNNN.dat (AA);
+//     n2 × 12 B narration: u32 time, u32 length ms, u32 text id;
+//     n3 × 44 B held objects: u32 from, u32 to, char[32] hand bone ("fmv_TommyDELNIK.Rhand"), u32 flags
 // .chg: u32 0x1e3804d2, u16, then records u16 kind + u32 size (incl. these 6 bytes) + data;
 //   kind 100 = new object: u32 type (4 sound, 6 dummy, 9 model), vec3 position, vec3 scale, quat w x y z,
 //   string name, string parent ("Primary sector", "FMVtaxi", "FMVtaxi.DOOR0", "FMVEnemy09K.r_hand"),
@@ -66,8 +71,20 @@ export interface Recording {
   target: CamKey[];
   commands: RepCommand[];
   sounds: RepSound[];
+  /** dialogue lines: sounds/NNNNNNNN.wav + tables/dat/NNNNNNNN.dat (lip-sync), subtitle = textdb id */
+  dialogue: RepLine[];
+  /** off-screen narration: time, length (ms), text id */
+  narration: { t: number; duration: number; id: number }[];
+  /** objects held by a hand bone between two times (char[32] bone path, flags) */
+  holds: { from: number; to: number; frame: string; flags: number }[];
   /** ms */
   duration: number;
+}
+export interface RepLine {
+  t: number;
+  /** actor name (as in `actors`), null when the speaker was not named */
+  speaker: string | null;
+  id: number;
 }
 
 function cstr(b: Uint8Array, at: number, max: number): string {
@@ -151,7 +168,26 @@ export function parseRep(buf: ArrayBuffer): Recording {
   for (const a of actors) duration = Math.max(duration, a.duration);
   for (const k of [...eye, ...target]) duration = Math.max(duration, k.t);
   for (const c of commands) duration = Math.max(duration, c.t);
-  return { anims, actors, eye, target, commands, sounds, duration };
+  // dialogue section, the last header[8] bytes of the file
+  const dialogue: RepLine[] = [];
+  const narration: Recording["narration"] = [];
+  const holds: Recording["holds"] = [];
+  const ds = H[8];
+  const d0 = buf.byteLength - ds;
+  if (ds >= 12 && d0 >= o) {
+    const n1 = u32(d0), n2 = u32(d0 + 4), n3 = u32(d0 + 8);
+    if (12 + n1 * 36 + n2 * 12 + n3 * 44 === ds) {
+      const speakers = new Map<number, string>();
+      for (let i = 0, p = d0 + 12; i < n1; i++, p += 36) {
+        const t = u32(p), sp = u32(p + 4), id = u32(p + 8);
+        if (id === 1) speakers.set(sp, cstr(b, p + 12, 24));
+        else if (id !== 0 && id !== 0xffffffff) dialogue.push({ t, speaker: speakers.get(sp) ?? null, id });
+      }
+      for (let i = 0, p = d0 + 12 + n1 * 36; i < n2; i++, p += 12) narration.push({ t: u32(p), duration: u32(p + 4), id: u32(p + 8) });
+      for (let i = 0, p = d0 + 12 + n1 * 36 + n2 * 12; i < n3; i++, p += 44) holds.push({ from: u32(p), to: u32(p + 4), frame: cstr(b, p + 8, 32), flags: u32(p + 40) });
+    }
+  }
+  return { anims, actors, eye, target, commands, sounds, dialogue, narration, holds, duration };
 }
 
 export interface ChgObject {

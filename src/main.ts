@@ -19,6 +19,7 @@ import { AnimatedObjects } from "./world/animated.ts";
 import { Props } from "./world/props.ts";
 import { setReactionWorld } from "./world/reactions.ts";
 import { ScriptActors } from "./world/scriptActors.ts";
+import { speak } from "./world/speech.ts";
 import { CarLights } from "./world/carLights.ts";
 import { SectorCulling } from "./world/sectors.ts";
 import { Pumps } from "./world/pumps.ts";
@@ -705,7 +706,13 @@ async function spawnPeople(m: LoadedMission) {
   if (!defs.length) return;
   const [check, texts] = await Promise.all([fetchGameFile(`missions/${m.name}/check.bin`), loadSubtitles()]);
   if (current !== m) return;
-  const sa = new ScriptActors(defs, { points: check ? parseCheckBin(check) : null, texts, setFrameVisible: setMapObjectVisible });
+  const sa = new ScriptActors(defs, {
+    points: check ? parseCheckBin(check) : null,
+    texts,
+    setFrameVisible: setMapObjectVisible,
+    // voices play with the ambient sounds switch; lip-sync always
+    speak: (ch, id) => speak(soundsInput.checked ? audioListener : null, ch.root, id, Number(soundVol.value)),
+  });
   await sa.start();
   if (current === m) scriptActors = sa;
 }

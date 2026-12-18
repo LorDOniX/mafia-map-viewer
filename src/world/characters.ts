@@ -200,6 +200,13 @@ export class Character {
     this.mixer.update(dt);
   }
 
+  /** lip-sync: 0 = closed (the model as authored) … 1 = jaw fully open; no-op for heads without morphs */
+  setMouth(w: number) {
+    const i = this.tpl.skin?.mouth;
+    const inf = this.mesh.morphTargetInfluences;
+    if (i !== undefined && inf && i < inf.length) inf[i] = w;
+  }
+
   dispose() {
     this.mixer.stopAllAction();
     this.root.removeFromParent();

@@ -6,8 +6,8 @@
 //             enemy_stopanim, ENEMY_CHANGEANIM "walk1.i3d", "walk woman1.i3d"
 //   moving    enemy_move N – walks along the check.bin walkways to the point whose id is N (the numbered
 //             points are the scripts' waypoints), enemy_lookto N – turns to it, enemy_wait – waits for both
-//   talking   enemy_talk [actor,] id / human_talk actor, id – the line from tables/textdb as a subtitle (the
-//             speech itself is not in the game's archives), the speaker gestures
+//   talking   enemy_talk [actor,] id / human_talk actor, id – the recording sounds/NNNNNNNN.wav (A0) with lip-sync
+//             (speech.ts), the line from tables/textdb as a subtitle, the speaker gestures
 //   objects   frm_seton n, 0|1 (a cigarette, the hooligan's stream…)
 // A `{ up … }` / `{ down … }` block is the character's idle program: the main part skips over it and the
 // character runs it once the main part ends (end / event handlers). Everything that needs the player or
@@ -17,6 +17,7 @@ import * as THREE from "three";
 import type { CheckPoint } from "../formats/navigation.ts";
 import { Character, loadClip, measureGait, type CharacterClip } from "./characters.ts";
 import { TALK_ANIMS } from "./behaviours.ts";
+import { mouthAt, type SpokenLine } from "./speech.ts";
 
 export interface ScriptActorDef {
   name: string;
@@ -29,6 +30,8 @@ export interface ScriptActorEnv {
   texts: Map<number, string>;
   /** show / hide a map object (frm_seton) */
   setFrameVisible: (name: string, visible: boolean) => void;
+  /** say a line (speech.ts): recording + lip-sync; without it the line is only a subtitle */
+  speak?: (ch: Character, id: number) => Promise<SpokenLine>;
 }
 
 interface Line {
@@ -121,7 +124,7 @@ function loadScriptClip(name: string): Promise<CharacterClip | null> {
 type Action =
   | { kind: "move"; path: THREE.Vector3[]; seg: number; dist: number }
   | { kind: "look"; yaw: number }
-  | { kind: "talk"; speaker: Actor; text: string; left: number; started: boolean };
+  | { kind: "talk"; speaker: Actor; id: number; text: string; left: number; started: boolean; t: number; lip: Uint8Array | null };
 
 interface Gait {
   clip: CharacterClip;
@@ -352,7 +355,7 @@ class Actor {
         const id = Number(l.cmd === "human_talk" || a.length > 1 ? a[1] : a[0]);
         const text = env.texts.get(id) ?? "";
         const left = Math.max(1.8, 0.8 + text.length * 0.065);
-        this.queue.push({ kind: "talk", speaker: speaker ?? this, text, left, started: false });
+        this.queue.push({ kind: "talk", speaker: speaker ?? this, id, text, left, started: false, t: 0, lip: null });
         return;
       }
       case "frm_seton": {
@@ -381,11 +384,11 @@ class Actor {
     this.time += dt;
     this.step(env, all);
     const act = this.queue[0];
-    if (act) this.perform(act, dt);
+    if (act) this.perform(act, dt, env);
     // the mixer itself is advanced by main (with the other scene people)
   }
 
-  private perform(act: Action, dt: number) {
+  private perform(act: Action, dt: number, env: ScriptActorEnv) {
     const root = this.ch.root;
     if (act.kind === "look") {
       if (this.walking) this.idle();
@@ -396,15 +399,23 @@ class Actor {
       if (!act.started) {
         act.started = true;
         act.speaker.saying = act.text;
+        // the recording decides how long the line lasts (+ a short pause); lip-sync follows it
+        void env.speak?.(act.speaker.ch, act.id).then((line) => {
+          act.lip = line.lip;
+          if (line.duration !== null) act.left = line.duration + 0.4 - act.t;
+        });
         // gestures while speaking (not while walking)
         if (!act.speaker.walking && !act.speaker.queue.some((q) => q.kind === "move")) {
           const c = clipNow.get(TALK_ANIMS[Math.floor(Math.random() * TALK_ANIMS.length)]);
           if (c) act.speaker.ch.playOnce(c, 1, 0.3);
         }
       }
+      act.t += dt;
       act.left -= dt;
+      act.speaker.ch.setMouth(mouthAt(act.lip, act.t));
       if (act.left <= 0) {
         act.speaker.saying = "";
+        act.speaker.ch.setMouth(0);
         this.queue.shift();
       }
       return;

@@ -468,6 +468,34 @@ export interface SkinTemplate {
   boneCount: number;
   /** human skeleton (back1, l_foot…) → the game's character animations fit */
   human: boolean;
+  /** morph target index of the open mouth (head morph channel 0, target 1), for lip-sync (speech.ts) */
+  mouth?: number;
+}
+
+/**
+ * Open-mouth morph of a character head (SingleMorph: channel 0 = mouth, target 0 = rest, 1 = jaw open) as a relative
+ * morph target of the skinned geometry. Weight 0 leaves the mesh exactly as before.
+ */
+function mouthMorph(geometry: THREE.BufferGeometry, frame: Frame4DS, lod: Lod): number | undefined {
+  const morph = frame.morph;
+  const ch = morph?.lods[0]?.[0];
+  if (!morph || !ch || ch.count === 0 || morph.targets < 2) return undefined;
+  const n = lod.vertexCount;
+  const dp = new Float32Array(n * 3);
+  const dn = new Float32Array(n * 3);
+  for (let i = 0; i < ch.count; i++) {
+    const vi = ch.indices ? ch.indices[i] : i;
+    if (vi >= n) continue;
+    const o = (i * morph.targets + 1) * 6;
+    for (let k = 0; k < 3; k++) {
+      dp[vi * 3 + k] = ch.data[o + k] - lod.vertices[vi * 8 + k];
+      dn[vi * 3 + k] = ch.data[o + 3 + k] - lod.vertices[vi * 8 + 3 + k];
+    }
+  }
+  geometry.morphAttributes.position = [new THREE.BufferAttribute(dp, 3)];
+  geometry.morphAttributes.normal = [new THREE.BufferAttribute(dn, 3)];
+  geometry.morphTargetsRelative = true;
+  return 0;
 }
 
 const modelCache = new Map<string, Promise<ModelTemplate | null>>();
@@ -624,12 +652,14 @@ export function loadModel(path: string): Promise<ModelTemplate | null> {
         if (geometry && attrs) {
           geometry.setAttribute("skinIndex", attrs.index);
           geometry.setAttribute("skinWeight", attrs.weight);
+          const mouth = mouthMorph(geometry, skinFrame, lod);
           skin = {
             frame: skinFrame,
             geometry,
             materials: lod.faceGroups.map(materialOf).filter((m): m is THREE.Material => !!m),
             boneCount: skinFrame.skin![0].bones.length,
             human: ["back1", "l_foot", "r_foot"].every((n) => raw.frames.some((f) => f.type === FrameType.Joint && f.name.toLowerCase() === n)),
+            mouth,
           };
         }
       }

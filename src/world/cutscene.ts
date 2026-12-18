@@ -1,8 +1,8 @@
 // Plays a mission cut-scene (records/*.rep + diff/*.chg, see formats/cutscene.ts) over the loaded map:
 // the .chg creates the actors (people, cars, props, sound sources), the .rep moves them, animates the
 // people with their .5ds animations, flies the camera along its Hermite splines (eye + target, roll, fov,
-// hard cuts) and starts / stops the sounds; dialogue lines (sounds/NNNNNNNN.wav) show their subtitle
-// from tables/textdb_cz.def.
+// hard cuts) and starts / stops the sounds; the dialogue section of the .rep says who speaks which line when:
+// voice sounds/NNNNNNNN.wav, subtitle from tables/textdb_cz.def, lip-sync of the speaker (speech.ts).
 import * as THREE from "three";
 import { parseChg, parseRep, type CamKey, type ChgObject, type Quat, type Recording, type RepActor, type RepKey } from "../formats/cutscene.ts";
 import { FrameType } from "../formats/fourds.ts";
@@ -10,6 +10,7 @@ import { trackAt, type RootTrack } from "../formats/tck.ts";
 import { fetchGameFile, frameLocalMatrix, loadModel, type ModelTemplate } from "./assets.ts";
 import { Character, loadClip, loadRootTrack, type CharacterClip } from "./characters.ts";
 import type { LoadedMission } from "./mission.ts";
+import { LIP_FPS, loadLine, loadLip, mouthAt } from "./speech.ts";
 
 const nodeName = (n: string) => THREE.PropertyBinding.sanitizeNodeName(n.toLowerCase());
 
@@ -151,6 +152,9 @@ export class Cutscene {
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly playing = new Map<string, { src: AudioBufferSourceNode; until: number }>();
   private nextSound = 0;
+  /** dialogue + narration, sorted by time */
+  private lines: { t: number; id: number; character: Character | null; buffer: AudioBuffer | null; lip: Uint8Array | null; length: number | null }[] = [];
+  private nextLine = 0;
   private readonly hidden = new Set<string>();
   private subtitle = "";
   private subtitleUntil = 0;
@@ -284,6 +288,25 @@ export class Cutscene {
         }),
       );
     }
+    // dialogue: voice (A0) + lip-sync (AA) of the speaking actor, narration without a speaker
+    progress?.("dialogy");
+    const speaker = (name: string | null): Character | null => {
+      if (!name) return null;
+      const n = name.toLowerCase();
+      return this.actors.find((a) => a.rep.name.toLowerCase() === n)?.character ?? this.objects.get(n)?.character ?? null;
+    };
+    const entries = [
+      ...this.rec.dialogue.map((d) => ({ t: d.t, id: d.id, speaker: d.speaker, length: null as number | null })),
+      ...this.rec.narration.map((n) => ({ t: n.t, id: n.id, speaker: null, length: n.duration as number | null })),
+    ];
+    this.lines = await Promise.all(
+      entries.map(async (e) => {
+        const [buffer, lip] = await Promise.all([ctx ? loadLine(ctx, e.id) : Promise.resolve(null), loadLip(e.id)]);
+        const length = buffer ? buffer.duration * 1000 : lip ? (lip.length / LIP_FPS) * 1000 : e.length;
+        return { t: e.t, id: e.id, character: speaker(e.speaker), buffer, lip, length };
+      }),
+    );
+    this.lines.sort((a, b) => a.t - b.t);
     this.apply();
   }
 
@@ -340,8 +363,10 @@ export class Cutscene {
       const before = this.time;
       this.time = Math.min(this.duration, this.time + dt * 1000);
       this.sounds(before, this.time);
+      this.dialogue(before, this.time);
     }
     this.apply();
+    this.lipSync();
     return !this.ended;
   }
 
@@ -350,7 +375,9 @@ export class Cutscene {
     this.stopSounds();
     this.time = 0;
     this.nextSound = 0;
+    this.nextLine = 0;
     this.subtitleUntil = 0;
+    for (const l of this.lines) l.character?.setMouth(0);
   }
 
   setPaused(p: boolean) {
@@ -399,6 +426,37 @@ export class Cutscene {
           this.subtitleUntil = e.t + (buf ? buf.duration * 1000 : 3000);
         }
       }
+    }
+  }
+
+  /** lines of the recording's dialogue section (+ narration) whose time has come: voice, subtitle, lips */
+  private dialogue(from: number, to: number) {
+    const ctx = this.opts.audio;
+    while (this.nextLine < this.lines.length && this.lines[this.nextLine].t <= to) {
+      const l = this.lines[this.nextLine++];
+      if (l.t < from - 1) continue;
+      if (l.buffer && ctx && this.opts.destination) {
+        const src = ctx.createBufferSource();
+        src.buffer = l.buffer;
+        src.connect(this.opts.destination);
+        src.start();
+        this.playing.set(`line:${l.id}:${l.t}`, { src, until: l.t + l.buffer.duration * 1000 });
+      }
+      const text = this.opts.subtitles.get(l.id);
+      if (text) {
+        this.subtitle = text;
+        this.subtitleUntil = l.t + (l.length ?? 3000);
+      }
+    }
+  }
+
+  /** open / close the mouths of the speaking actors */
+  private lipSync() {
+    for (const l of this.lines) {
+      if (!l.character || !l.lip) continue;
+      const dt = (this.time - l.t) / 1000;
+      if (dt < 0 || dt > l.lip.length / LIP_FPS + 0.1) continue;
+      l.character.setMouth(mouthAt(l.lip, dt));
     }
   }
 

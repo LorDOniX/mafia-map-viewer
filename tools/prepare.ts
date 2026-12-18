@@ -55,7 +55,7 @@ const oldBaked = join(gameDir, "baked"); // output of the earlier `npm run bake`
 const secIdx = process.argv.indexOf("--seconds");
 const deadline = secIdx > 0 ? Date.now() + Number(process.argv[secIdx + 1]) * 1000 : Infinity;
 const t0 = Date.now();
-const MISSION_FILES = ["scene2.bin", "cache.bin", "scene.4ds", "scene.5ds", "check.bin", "road.bin", "tree.klz"];
+const MISSION_FILES = ["scene2.bin", "cache.bin", "scene.4ds", "scene.5ds", "check.bin", "road.bin", "tree.klz", "effects.bin", "car_table.dat", "rmorf.bin", "clusters.seg"];
 
 const list = (dir: string) => {
   try {
@@ -246,6 +246,25 @@ if (!stopped && !existsSync(cutMarker) && !timeUp()) {
   } else console.warn(`  ! a7.dta / a5.dta nenalezen – cutscény nepůjdou přehrát`);
 }
 
+// everything else worth having: the whole A0 (dialogue 00010100.wav…, footsteps, hits – ~1 GB), all tables of AA
+// (lip-sync tables/dat/*.dat, sound / voice / effect tables, other languages, fonts) and A9 (system leftovers)
+const fullMarker = join(extracted, ".full-data-done");
+if (!stopped && !existsSync(fullMarker) && !timeUp()) {
+  console.log("  rozbaluji zbytek dat: dabing a zvuky (A0, ~1 GB), tabulky (AA), A9…");
+  let ok = true;
+  for (const file of ["aa.dta", "a9.dta", "a0.dta"]) {
+    const p = findArchive(file);
+    if (p) extractArchive(p, extracted);
+    else if (file !== "a9.dta") ok = false;
+    if (timeUp()) {
+      ok = false;
+      break;
+    }
+  }
+  if (ok) writeFileSync(fullMarker, new Date().toISOString());
+  else if (timeUp()) stop("rozbalování dabingu");
+}
+
 // ---------- 2. merge loose + extracted into viewer-data ----------
 const roots = [gameDir, extracted]; // first hit wins
 const sources = {
@@ -362,15 +381,20 @@ if (!stopped) {
     }
     process.stdout.write("\n");
   }
-  // vehicle tables (engine sounds, gearbox, car names)
+  // all tables (vehicles, subtitles, sound / voice / effect tables, fonts) + tables/dat/*.dat (lip-sync)
   const tables = new Map<string, string>();
   for (const root of roots) {
     const tdir = list(root).find((d) => d.toLowerCase() === "tables");
-    for (const n of tdir ? list(join(root, tdir)) : []) {
+    if (!tdir) continue;
+    for (const n of list(join(root, tdir))) {
       const l = n.toLowerCase();
-      if ((l === "vehicles.bin" || l === "carindex.def" || l === "textdb_cz.def") && !tables.has(l)) tables.set(l, join(root, tdir!, n));
+      const p = join(root, tdir, n);
+      if (l === "dat") {
+        for (const d of list(p)) if (!tables.has(`dat/${d.toLowerCase()}`)) tables.set(`dat/${d.toLowerCase()}`, join(p, d));
+      } else if (/\.[a-z0-9]+$/.test(l) && !tables.has(l) && statSync(p).isFile()) tables.set(l, p);
     }
   }
+  if ([...tables.keys()].some((k) => k.startsWith("dat/"))) mkdirSync(join(out, "tables", "dat"), { recursive: true });
   if (tables.size) mkdirSync(join(out, "tables"), { recursive: true });
   for (const [l, src] of tables) place(src, join(out, "tables", l));
   // cut-scene recordings + scene changes
