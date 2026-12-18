@@ -60,6 +60,16 @@ function findGameFile(relPath: string): string | null {
     const p = resolveCaseInsensitive(root, relPath);
     if (p && statSync(p).isFile()) return p;
   }
+  // files written after the directory listing was cached (npm run data while the server runs, e.g. colorkeys.json)
+  if (!relPath.split("/").includes(".."))
+    for (const root of ROOTS) {
+      const p = join(root, relPath);
+      try {
+        if (statSync(p).isFile()) return p;
+      } catch {
+        /* missing */
+      }
+    }
   return null;
 }
 

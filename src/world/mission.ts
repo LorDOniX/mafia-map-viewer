@@ -1,7 +1,7 @@
-import { applyLightmaps, removeLightmaps, lightmapsEnabled, placementLightmaps, buildPartLightmaps } from "./lightmaps.ts";
+import { applyLightmaps, removeLightmaps, lightmapsEnabled, placementLightmaps, buildPartLightmaps, averageLight, flatLitLods } from "./lightmaps.ts";
 import * as THREE from "three";
 import { perf } from "./perf.ts";
-import { fetchGameFile, loadModel, frameLocalMatrix, type ModelTemplate, type ModelPart } from "./assets.ts";
+import { fetchGameFile, loadModel, frameLocalMatrix, useKeyedEdges, type ModelTemplate, type ModelPart } from "./assets.ts";
 import { PartBatch, type PlacementInfo } from "./batches.ts";
 import { MergedChunk, isMergeable, mergeBatches } from "./merge.ts";
 import type { DoorDef } from "./doors.ts";
@@ -178,12 +178,27 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
     info.triangles += b.triangles;
   };
   const addBatches = (tpl: ModelTemplate, list: PlacementInfo[], target: THREE.Group) => {
+    const partNames = new Set(tpl.parts.map((p) => p.name));
+    // placements whose lightmaps name frames this model does not have (a mod replaced the model): average light
+    const flatLight = new Map<PlacementInfo, [number, number, number]>();
+    for (const p of list) {
+      const frames = p.source === "scene2.bin" ? objectLightmaps.get(p.name) : undefined;
+      if (!frames || [...frames.keys()].some((n) => partNames.has(n))) continue;
+      const light = averageLight([...frames.values()]);
+      if (light) flatLight.set(p, light);
+    }
     for (const part of tpl.parts) {
       if (signalColor(tpl, part.frame.index)) continue; // traffic light lamps: signals.ts
       const shared = list.filter((p) => {
         const data = p.source === "scene2.bin" ? objectLightmaps.get(p.name)?.get(part.name) : undefined;
-        if (!data) return true;
-        pendingLightmaps.push({ tpl, part, placement: p, data, name: `${p.name}.${part.name}`, target });
+        if (data) {
+          pendingLightmaps.push({ tpl, part, placement: p, data, name: `${p.name}.${part.name}`, target });
+          return false;
+        }
+        const light = flatLight.get(p);
+        const lods = light && flatLitLods(part, light);
+        if (!lods) return true;
+        addPartBatch(tpl, { ...part, lods, baseLods: part.lods }, [p], target);
         return false;
       });
       if (shared.length) addPartBatch(tpl, part, shared, target);
@@ -425,6 +440,7 @@ export async function loadMission(name: string, progress: Progress): Promise<Loa
           depthTest: false,
           fog: false,
         });
+        if (l.userData.keyedEdges) useKeyedEdges(m);
         skyMaterials.set(src, m);
       }
       return m;

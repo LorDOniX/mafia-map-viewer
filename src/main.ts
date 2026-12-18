@@ -1275,12 +1275,28 @@ async function init() {
     return;
   }
   for (const m of missions) missionSelect.add(new Option(m, m));
-  const wanted = decodeURIComponent(location.hash.slice(1)).toLowerCase();
+  const [hashName, view] = decodeURIComponent(location.hash.slice(1)).toLowerCase().split("@");
+  const wanted = hashName ?? "";
   const first = missions.includes(wanted) ? wanted : missions.includes("freeride") ? "freeride" : missions[0];
   missionSelect.value = first;
   await open(first);
+  // "#mission@x,y,z,yaw,pitch": Mafia coordinates (z = -three z) and degrees, see the view link button
+  const v = view?.split(",").map(Number);
+  if (first === wanted && v?.length === 5 && v.every(Number.isFinite)) {
+    camera.position.set(v[0], v[1], -v[2]);
+    controls.setAngles(THREE.MathUtils.degToRad(v[3]), THREE.MathUtils.degToRad(v[4]));
+    location.hash = `${first}@${view}`;
+  }
 }
 init();
+
+$("viewLink").addEventListener("click", () => {
+  const p = camera.position;
+  const a = controls.angles;
+  const deg = (r: number) => THREE.MathUtils.radToDeg(r).toFixed(1);
+  location.hash = `${missionSelect.value}@${p.x.toFixed(2)},${p.y.toFixed(2)},${(-p.z).toFixed(2)},${deg(a.yaw)},${deg(a.pitch)}`;
+  void navigator.clipboard?.writeText(location.href);
+});
 
 // ---------- loop ----------
 function drawFrame() {

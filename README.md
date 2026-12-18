@@ -3,7 +3,7 @@
 three.js + Vite + TypeScript. Čte **přímo původní herní formáty** (`.4ds`, `scene2.bin`, `cache.bin`, `check.bin`, `road.bin`, `tree.klz`, `.bmp`) – žádná konverze není potřeba.
 
 Dvě stránky:
-- `http://localhost:5173/` – mapa mise (`#freeride`, `#mise08-mesto`, …)
+- `http://localhost:5173/` – mapa mise (`#freeride`, `#mise08-mesto`, …); `#mise08-hotel@x,y,z,yaw,pitch` otevře přesný pohled kamery (Mafia souřadnice, stupně) – tlačítko **Odkaz na tento pohled** ho zkopíruje, hodí se k porovnání se screenshotem ze hry
 - `http://localhost:5173/models.html` – prohlížečka jednotlivých modelů (`models.html#tommy`) s exportem do `.glb`
 
 ## Spuštění
@@ -154,6 +154,8 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 - [x] jízda tramvají / nadzemkou jako pasažér (4 místa, zvuky, zastávky)
 - [x] cutscény ze skriptů misí (93 záznamů): kamera, postavy, objekty z `.chg`, zvuky a titulky
 - [x] déšť z mise (scene2 chunk 0xaef0 + přístřešky 0xaef1, mise09-*), dá se zapnout i jinde; model `tvoda01` (jediný 4DS v58 ve hře), rozbitý `9dixie2.4DS` ve složce hry se nahradí originálem z A2
+- [x] lightmapy umístěných modelů (`objekt.rámec` ve scene2.bin); modely nahrazené modem dostanou průměrné světlo originálu; jas lightmap jako ve hře (textura × lightmapa × 2 v gamma prostoru)
+- [x] texture packy: přesná průhledná barva z 8bitových originálů (`colorkeys.json`), bez tmavých lemů na okrajích BC1 textur
 
 ## Git
 

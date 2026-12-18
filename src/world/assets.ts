@@ -112,7 +112,7 @@ function finishTexture(tex: THREE.Texture, name: string) {
   return tex;
 }
 
-function textureFromBuffer(buf: ArrayBuffer, name: string, colorKey: boolean): THREE.Texture {
+function textureFromBuffer(buf: ArrayBuffer, name: string, colorKey: boolean, key?: number): THREE.Texture {
   const btx = parseBtx(buf);
   if (btx) {
     perf.add("textury upečené", 0, buf.byteLength);
@@ -123,20 +123,35 @@ function textureFromBuffer(buf: ArrayBuffer, name: string, colorKey: boolean): T
       btx.alpha ? THREE.RGBA_S3TC_DXT1_Format : THREE.RGB_S3TC_DXT1_Format,
     );
     tex.generateMipmaps = false;
+    // BC1 decodes transparent texels as black → filtered colour = colour × coverage (see patchKeyedEdges)
+    if (btx.alpha) tex.userData.blackKeyed = true;
     return finishTexture(tex, name);
   }
-  const img = perf.time("BMP dekódování", () => decodeBMP(buf, colorKey));
+  const img = perf.time("BMP dekódování", () => decodeBMP(buf, colorKey, key));
   const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
   tex.generateMipmaps = true;
   return finishTexture(tex, name);
 }
 
+// exact key colours of texture-pack textures (npm run data → maps/colorkeys.json); missing = guess in decodeBMP
+let colorKeys: Promise<Map<string, number>> | null = null;
+function colorKeyOf(name: string): Promise<number | undefined> {
+  colorKeys ??= fetchGameFile("maps/colorkeys.json").then((buf) => {
+    try {
+      return new Map(Object.entries(buf ? (JSON.parse(new TextDecoder().decode(buf)) as Record<string, number>) : {}));
+    } catch {
+      return new Map();
+    }
+  });
+  return colorKeys.then((m) => m.get(name.toLowerCase()));
+}
+
 /** decoded BMP as a DataTexture, never the baked version (previews, glTF export) */
 export async function loadRawTexture(name: string, colorKey: boolean): Promise<THREE.DataTexture | null> {
-  const buf = await fetchGameFile(`maps/${name}`);
+  const [buf, key] = await Promise.all([fetchGameFile(`maps/${name}`), colorKey ? colorKeyOf(name) : undefined]);
   if (!buf) return null;
   try {
-    const img = /\.tga$/i.test(name) ? decodeTGA(buf) : decodeBMP(buf, colorKey);
+    const img = /\.tga$/i.test(name) ? decodeTGA(buf) : decodeBMP(buf, colorKey, key);
     const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
     tex.generateMipmaps = true;
     return finishTexture(tex, name) as THREE.DataTexture;
@@ -179,13 +194,16 @@ export function loadTexture(name: string, colorKey: boolean, compressed = true):
         return null;
       }
       // "tex/<0|1>/name": the dev server answers with the baked .btx if there is one, else the BMP
-      const buf = await fetchGameFile(baked ? `tex/${colorKey ? 1 : 0}/${name}` : `maps/${name}`);
+      const [buf, key] = await Promise.all([
+        fetchGameFile(baked ? `tex/${colorKey ? 1 : 0}/${name}` : `maps/${name}`),
+        colorKey ? colorKeyOf(name) : undefined,
+      ]);
       if (!buf) {
         stats.missingTextures.add(name);
         return null;
       }
       try {
-        return textureFromBuffer(buf, name, colorKey);
+        return textureFromBuffer(buf, name, colorKey, key);
       } catch (e) {
         console.warn(`texture ${name}:`, e);
         stats.missingTextures.add(name);
@@ -242,6 +260,7 @@ async function createMaterial(m: Material4DS): Promise<THREE.Material> {
   // texture multiply, so modulate it with the same texture to match (otherwise glows become squares).
   if (map) mat.emissiveMap = map;
   if (colorKey) mat.alphaTest = 0.5;
+  if (colorKey && map?.userData.blackKeyed) useKeyedEdges(mat);
   if (envMap) {
     mat.envMap = envMap;
     mat.reflectivity = THREE.MathUtils.clamp(m.envLevel ?? 0.5, 0, 1);
@@ -301,6 +320,27 @@ export function followAnimation(source: THREE.Material, copy: THREE.MeshBasicMat
   for (const a of animated) if (a.material === source) a.followers.push(copy);
 }
 
+// ---------------- Colour-keyed edges of BC1 textures ----------------
+// Transparent BC1 texels are black, so bilinear filtering darkens the visible rim of leaves, fences and wheels
+// (colour × coverage, like premultiplied alpha). Dividing by the filtered alpha restores the colour; alphaTest 0.5
+// discards everything below, so the division never amplifies more than 2×.
+
+export function patchKeyedEdges(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <map_fragment>", "#include <map_fragment>\n#ifdef USE_MAP\n\tdiffuseColor.rgb /= max( sampledDiffuseColor.a, 0.5 );\n#endif")
+    .replace(
+      "#include <emissivemap_fragment>",
+      "#include <emissivemap_fragment>\n#ifdef USE_EMISSIVEMAP\n\ttotalEmissiveRadiance /= max( emissiveColor.a, 0.5 );\n#endif",
+    );
+}
+
+/** apply the edge fix to a material (or a copy of one) whose map is a colour-keyed BC1 texture */
+export function useKeyedEdges(mat: THREE.Material) {
+  mat.userData.keyedEdges = true;
+  mat.onBeforeCompile = patchKeyedEdges;
+  mat.customProgramCacheKey = () => "keyed-edges";
+}
+
 // ---------------- Billboards ----------------
 // Vertex shader rotates the quad (authored in the local XY plane) towards the camera:
 // axis 0/1 = cylindrical around that local axis (trees use Y), 2 = spherical (lamp glows).
@@ -314,7 +354,9 @@ function billboardMaterial(base: THREE.Material, axis: number): THREE.Material {
   if (m) return m;
   m = base.clone();
   m.side = THREE.DoubleSide;
+  const keyed = !!base.userData.keyedEdges;
   m.onBeforeCompile = (shader) => {
+    if (keyed) patchKeyedEdges(shader);
     shader.vertexShader = shader.vertexShader.replace(
       "#include <project_vertex>",
       /* glsl */ `
@@ -344,7 +386,7 @@ function billboardMaterial(base: THREE.Material, axis: number): THREE.Material {
       `,
     );
   };
-  m.customProgramCacheKey = () => `billboard${axis}`;
+  m.customProgramCacheKey = () => `billboard${axis}${keyed ? "-keyed" : ""}`;
   byAxis.set(axis, m);
   return m;
 }

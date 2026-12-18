@@ -34,12 +34,13 @@
 //   viewer-data/records/*.rep, diff/*.chg          cut-scenes (A7, A5)
 //   viewer-data/maps/<name>.bmp / .tga             original textures (fallback, previews, glTF export)
 //   viewer-data/maps/<name>.btx / .ck.btx          GPU-ready textures
+//   viewer-data/maps/colorkeys.json                exact key colours of texture-pack textures (from the 8-bit originals)
 //
 // The game data stays copyrighted – keep viewer-data local, never publish it.
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { extractArchive } from "./dta.ts";
-import { decodeBMP } from "../src/formats/bmp.ts";
+import { decodeBMP, keyFromOriginal } from "../src/formats/bmp.ts";
 import { encodeBtx } from "../src/formats/btx.ts";
 import { parse4DS, MtlFlag } from "../src/formats/fourds.ts";
 import { parseScene2, parseCacheBin, ObjectType } from "../src/formats/scene2.ts";
@@ -443,9 +444,28 @@ if (!stopped) {
   let raw = 0;
   let gpu = 0;
   // bump when colour keying in decodeBMP changes → all .ck.btx are baked again
-  const CK_VERSION = "2";
+  const CK_VERSION = "3";
   const ckMarker = join(out, "maps", ".ck-version");
   const ckCurrent = existsSync(ckMarker) && readFileSync(ckMarker, "utf8").trim() === CK_VERSION;
+  // texture packs replace the game's 8-bit textures (key = palette entry 0) by true-colour ones: the exact key
+  // colour is the colour of the new image under the original's transparent pixels (browser reads colorkeys.json)
+  const colorKeys: Record<string, number> = {};
+  const originals = new Map(list(join(extracted, "maps")).map((n) => [n.toLowerCase(), join(extracted, "maps", n)]));
+  for (const name of colorKeyed) {
+    const src = sources.maps.get(name);
+    const orig = originals.get(name);
+    if (!src || !orig || src === orig || !name.endsWith(".bmp")) continue;
+    try {
+      const hd = readFileSync(src);
+      const og = readFileSync(orig);
+      if (hd.readUInt16LE(28) <= 8 || og.readUInt16LE(28) > 8) continue;
+      const k = keyFromOriginal(decodeBMP(ab(hd)), decodeBMP(ab(og), true));
+      if (k !== null) colorKeys[name] = k;
+    } catch {
+      /* unreadable → the browser guesses */
+    }
+  }
+  writeFileSync(join(out, "maps", "colorkeys.json"), JSON.stringify(colorKeys));
   for (const [name, src] of sources.maps) {
     if (timeUp()) {
       stop("pečení textur");
@@ -466,7 +486,7 @@ if (!stopped) {
       }
       let data: Uint8Array | null = null;
       try {
-        const img = decodeBMP(ab(readFileSync(src)), ck);
+        const img = decodeBMP(ab(readFileSync(src)), ck, ck ? colorKeys[name] : undefined);
         data = encodeBtx(img.data, img.width, img.height, ck);
         if (data) {
           raw += img.width * img.height * 4 * 1.33;

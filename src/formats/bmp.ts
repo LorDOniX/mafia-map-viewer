@@ -11,7 +11,11 @@ export interface DecodedImage {
   hasAlpha: boolean;
 }
 
-export function decodeBMP(buffer: ArrayBuffer, colorKey = false): DecodedImage {
+/**
+ * `key` (true-colour images only): exact key colour 0xRRGGBB known from the game's original 8-bit texture
+ * (prepare.ts → colorkeys.json), -1 = the original has no transparent pixels; undefined = guess (trueColorKey).
+ */
+export function decodeBMP(buffer: ArrayBuffer, colorKey = false, key?: number): DecodedImage {
   const dv = new DataView(buffer);
   if (dv.getUint16(0, true) !== 0x4d42) throw new Error("Not a BMP file");
   const dataOffset = dv.getUint32(10, true);
@@ -100,15 +104,51 @@ export function decodeBMP(buffer: ArrayBuffer, colorKey = false): DecodedImage {
         keyed++;
       }
   } else {
-    const key = trueColorKey(out);
-    for (let o = 0; o < out.length; o += 4)
-      if (((out[o] << 16) | (out[o + 1] << 8) | out[o + 2]) === key) {
-        out[o + 3] = 0;
-        keyed++;
-      }
+    const k = key ?? trueColorKey(out);
+    if (k >= 0)
+      for (let o = 0; o < out.length; o += 4)
+        if (((out[o] << 16) | (out[o + 1] << 8) | out[o + 2]) === k) {
+          out[o + 3] = 0;
+          keyed++;
+        }
   }
   if (keyed) bleedIntoKeyed(out, width, height);
   return { width, height, data: out, hasAlpha: keyed > 0 };
+}
+
+/**
+ * Key colour of an upscaled true-colour texture from the game's original palette image: the most frequent
+ * colour of `hd` (decoded without key) under the original's transparent pixels (`original` decoded with key).
+ * -1 = the original has nothing transparent; null = no colour dominates there (keep guessing).
+ */
+export function keyFromOriginal(hd: DecodedImage, original: DecodedImage): number | null {
+  const counts = new Map<number, number>();
+  let n = 0;
+  const step = Math.max(1, Math.floor(Math.sqrt((hd.width * hd.height) / 262144)));
+  for (let y = 0; y < hd.height; y += step) {
+    const oy = Math.min(original.height - 1, Math.floor(((y + 0.5) * original.height) / hd.height));
+    for (let x = 0; x < hd.width; x += step) {
+      const ox = Math.min(original.width - 1, Math.floor(((x + 0.5) * original.width) / hd.width));
+      if (original.data[(oy * original.width + ox) * 4 + 3]) continue;
+      const o = (y * hd.width + x) * 4;
+      const c = (hd.data[o] << 16) | (hd.data[o + 1] << 8) | hd.data[o + 2];
+      counts.set(c, (counts.get(c) ?? 0) + 1);
+      n++;
+    }
+  }
+  if (!original.hasAlpha) return -1;
+  // the packs are not always a uniform upscale (other aspect ratio), so the mask is only roughly aligned:
+  // the key colour has to clearly beat every other colour under it
+  let best = 0;
+  let bestCount = 0;
+  let second = 0;
+  for (const [c, k] of counts)
+    if (k > bestCount) {
+      second = bestCount;
+      best = c;
+      bestCount = k;
+    } else if (k > second) second = k;
+  return n && bestCount >= n * 0.2 && bestCount >= second * 5 ? best : null;
 }
 
 /**

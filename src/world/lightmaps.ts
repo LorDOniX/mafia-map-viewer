@@ -6,15 +6,18 @@ import * as THREE from "three";
 import { parseLightmap, type BitmapLightmapLod } from "../formats/lightmap.ts";
 import { ObjectType, type Scene2 } from "../formats/scene2.ts";
 import type { Lod } from "../formats/fourds.ts";
-import { followAnimation, type ModelPart, type ModelTemplate, type PartLod } from "./assets.ts";
+import { followAnimation, useKeyedEdges, type ModelPart, type ModelTemplate, type PartLod } from "./assets.ts";
 
 const PAGE = 2048;
 const STORAGE_KEY = "useLightmaps";
 export const lightmapsEnabled = () => localStorage.getItem(STORAGE_KEY) !== "0";
 export const setLightmapsEnabled = (on: boolean) => localStorage.setItem(STORAGE_KEY, on ? "1" : "0");
 const PAD = 1;
-/** the game modulates 2× (lightmap 0.5 = unchanged texture) */
-export const LIGHTMAP_SCALE = 2;
+/**
+ * The game modulates 2× in gamma space (texture × lightmap × 2, lightmap 0.5 = unchanged texture).
+ * three multiplies linear colours, so the gain is 2^2.2 there (lin(a·b·2) ≈ lin(a)·lin(b)·2^2.2).
+ */
+export const LIGHTMAP_SCALE = Math.pow(2, 2.2);
 
 const srgbToLinear = (c: number) => (c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4));
 
@@ -29,6 +32,8 @@ interface Placed {
 /** shelf packer over fixed-size pages */
 class Atlas {
   pages: Uint8Array[] = [];
+  /** rows used per page (the last page is usually far from full → its texture is cropped) */
+  heights: number[] = [];
   private shelf = { page: -1, x: 0, y: 0, h: 0 };
 
   place(w: number, h: number): Placed {
@@ -42,12 +47,14 @@ class Atlas {
     }
     if (s.page < 0 || s.y + H > PAGE) {
       this.pages.push(new Uint8Array(PAGE * PAGE * 4));
+      this.heights.push(0);
       s.page = this.pages.length - 1;
       s.x = s.y = s.h = 0;
     }
     const p = { page: s.page, x: s.x + PAD, y: s.y + PAD, w, h };
     s.x += W;
     s.h = Math.max(s.h, H);
+    this.heights[s.page] = Math.max(this.heights[s.page], s.y + H);
     return p;
   }
 
@@ -90,17 +97,19 @@ function unlitCopy(src: THREE.Material, lightMap: THREE.Texture | null, vertexCo
     reflectivity: l.reflectivity,
     combine: l.combine,
     lightMap,
-    lightMapIntensity: LIGHTMAP_SCALE,
+    // MeshBasicMaterial divides the lightmap by π (physically based light units) → undo it
+    lightMapIntensity: LIGHTMAP_SCALE * Math.PI,
     vertexColors,
   });
   m.name = `${l.name} (lightmap)`;
   m.userData = { ...l.userData, lightmapped: true };
+  if (l.userData.keyedEdges) useKeyedEdges(m);
   followAnimation(l, m);
   basicCache.set(key, m);
   return m;
 }
 
-function bitmapLodGeometry(lod: Lod, lm: BitmapLightmapLod, placed: Placed[]): THREE.BufferGeometry {
+function bitmapLodGeometry(lod: Lod, lm: BitmapLightmapLod, placed: Placed[], pageHeights: number[]): THREE.BufferGeometry {
   const n = lm.sourceVertex.length;
   const pos = new Float32Array(n * 3);
   const nor = new Float32Array(n * 3);
@@ -116,7 +125,7 @@ function bitmapLodGeometry(lod: Lod, lm: BitmapLightmapLod, placed: Placed[]): T
     const u = THREE.MathUtils.clamp(lm.uv[i * 2], 0, 1);
     const w = THREE.MathUtils.clamp(lm.uv[i * 2 + 1], 0, 1);
     uv1[i * 2] = (p.x + u * p.w) / PAGE;
-    uv1[i * 2 + 1] = (p.y + w * p.h) / PAGE;
+    uv1[i * 2 + 1] = (p.y + w * p.h) / pageHeights[p.page];
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -157,7 +166,6 @@ function prepareLightmap(tpl: ModelTemplate, part: ModelPart, data: Uint8Array, 
         const c = lmLods[old.source]?.colors;
         const lod = srcLods[old.source];
         if (!c || !lod || c.length !== lod.vertexCount * 4) return old;
-        const g = old.geometry.clone();
         const col = new Float32Array(lod.vertexCount * 3);
         for (let k = 0; k < lod.vertexCount; k++) {
           // sRGB-ish bytes → linear, like texture colours
@@ -165,8 +173,7 @@ function prepareLightmap(tpl: ModelTemplate, part: ModelPart, data: Uint8Array, 
           col[k * 3 + 1] = srgbToLinear(c[k * 4 + 1] / 255);
           col[k * 3 + 2] = srgbToLinear(c[k * 4 + 2] / 255);
         }
-        g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-        return { ...old, geometry: g, materials: old.materials.map((m) => unlitCopy(m, null, true)) };
+        return { ...old, geometry: withColors(old.geometry, col), materials: old.materials.map((m) => unlitCopy(m, null, true)) };
       });
   }
 
@@ -186,7 +193,7 @@ function prepareLightmap(tpl: ModelTemplate, part: ModelPart, data: Uint8Array, 
       const l = lmLods[i];
       const lod = srcLods[i];
       if (!l || !lod || l.faceGroupFaces.length !== lod.faceGroups.length) return old;
-      const g = bitmapLodGeometry(lod, l, placedPerLod[i]);
+      const g = bitmapLodGeometry(lod, l, placedPerLod[i], pages.map((t) => (t as THREE.DataTexture).image.height));
       // groups: only face groups that have a material (same rule as the normal geometry)
       const mats = materialsOf(lod);
       const used: THREE.Material[] = [];
@@ -208,8 +215,10 @@ function prepareLightmap(tpl: ModelTemplate, part: ModelPart, data: Uint8Array, 
 }
 
 function atlasTextures(atlas: Atlas): THREE.Texture[] {
-  return atlas.pages.map((data) => {
-    const t = new THREE.DataTexture(data, PAGE, PAGE, THREE.RGBAFormat);
+  return atlas.pages.map((data, i) => {
+    const h = Math.min(PAGE, Math.max(4, Math.ceil(atlas.heights[i] / 4) * 4));
+    // slice (not subarray): the full 16 MB page can be garbage collected
+    const t = new THREE.DataTexture(h < PAGE ? data.slice(0, PAGE * h * 4) : data, PAGE, h, THREE.RGBAFormat);
     t.colorSpace = THREE.SRGBColorSpace;
     t.channel = 1;
     t.magFilter = THREE.LinearFilter;
@@ -273,6 +282,57 @@ export function buildPartLightmaps(items: { tpl: ModelTemplate; part: ModelPart;
   const pages = atlasTextures(atlas);
   return builders.map((b) => (b ? b(pages) : null));
 }
+
+/** average light (gamma RGB 0..1) of the LOD 0 texels / vertices of some lightmaps; null when none is readable */
+export function averageLight(list: Uint8Array[]): [number, number, number] | null {
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (const data of list) {
+    let lm;
+    try {
+      lm = parseLightmap(data);
+    } catch {
+      continue;
+    }
+    const l = lm?.lods[0];
+    if (!lm || !l) continue;
+    if (lm.type === "vertex") {
+      const c = (l as { colors: Uint8Array }).colors;
+      for (let i = 0; i < c.length; i += 4, n++) for (let k = 0; k < 3; k++) sum[k] += c[i + k];
+    } else
+      for (const b of (l as BitmapLightmapLod).bitmaps)
+        for (let i = 0; i < b.pixels.length; i += 3, n++) for (let k = 0; k < 3; k++) sum[k] += b.pixels[i + k];
+  }
+  return n ? [sum[0] / n / 255, sum[1] / n / 255, sum[2] / n / 255] : null;
+}
+
+/**
+ * LODs lit by one constant colour: models whose frames do not match their lightmaps (replaced by a mod) get at least
+ * the average light the original object had there, instead of the dark dynamic lighting of interiors.
+ */
+export function flatLitLods(part: ModelPart, light: [number, number, number]): PartLod[] | null {
+  if (part.billboardAxis !== undefined) return null;
+  const lin = light.map(srgbToLinear);
+  return (part.baseLods ?? part.lods).map((old) => {
+    const n = old.geometry.getAttribute("position").count;
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) col.set(lin, i * 3);
+    return { ...old, geometry: withColors(old.geometry, col), materials: old.materials.map((m) => unlitCopy(m, null, true)) };
+  });
+}
+
+/** geometry sharing the attributes of `g` (no copies), plus vertex colours */
+function withColors(g: THREE.BufferGeometry, colors: Float32Array): THREE.BufferGeometry {
+  const out = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(g.attributes)) out.setAttribute(name, a);
+  out.setIndex(g.index);
+  for (const gr of g.groups) out.addGroup(gr.start, gr.count, gr.materialIndex);
+  out.boundingSphere = g.boundingSphere?.clone() ?? null;
+  out.boundingBox = g.boundingBox?.clone() ?? null;
+  out.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return out;
+}
+
 /** back to dynamically lit LODs */
 export function removeLightmaps(tpl: ModelTemplate) {
   if (tpl.userData?.lightmapped === undefined) return;
