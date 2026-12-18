@@ -22,6 +22,17 @@ function normalizePath(path: string) {
   return path.toLowerCase().replace(/\\/g, "/");
 }
 
+/**
+ * "originální data hry" (opt-in, localStorage vanillaData = 1): models, textures and missions straight from the
+ * DTA archives (virtual "orig/…", the dev server falls back to the normal file) – compare with the unmodded game
+ */
+export const vanillaData = typeof localStorage !== "undefined" && localStorage.getItem("vanillaData") === "1";
+const VANILLA_DIRS = /^(maps|models|missions)\//;
+function routePath(path: string) {
+  const p = normalizePath(path);
+  return vanillaData && VANILLA_DIRS.test(p) ? `orig/${p}` : p;
+}
+
 async function sendBundle(list: typeof pending) {
   if (activeBundles >= BUNDLE_PARALLEL) await new Promise<void>((r) => waiting.push(r));
   activeBundles++;
@@ -69,7 +80,7 @@ async function fetchSingle(path: string): Promise<ArrayBuffer | null> {
 
 export function fetchGameFile(path: string): Promise<ArrayBuffer | null> {
   return new Promise((resolve) => {
-    pending.push({ path: normalizePath(path), resolve });
+    pending.push({ path: routePath(path), resolve });
     if (pending.length >= BUNDLE_MAX) flush();
     else if (!flushTimer) flushTimer = window.setTimeout(flush, 4);
   });
@@ -136,6 +147,7 @@ function textureFromBuffer(buf: ArrayBuffer, name: string, colorKey: boolean, ke
 // exact key colours of texture-pack textures (npm run data → maps/colorkeys.json); missing = guess in decodeBMP
 let colorKeys: Promise<Map<string, number>> | null = null;
 function colorKeyOf(name: string): Promise<number | undefined> {
+  if (vanillaData) return Promise.resolve(undefined); // keys belong to the texture pack
   colorKeys ??= fetchGameFile("maps/colorkeys.json").then((buf) => {
     try {
       return new Map(Object.entries(buf ? (JSON.parse(new TextDecoder().decode(buf)) as Record<string, number>) : {}));
@@ -168,7 +180,7 @@ export const ABSENT_IN_GAME = new Set(["water_079_c_0000.bmp"]);
  * gradients BC1 turns into visible 4×4 blocks with a green cast (565: green keeps detail where red/blue round to 0)
  */
 export function loadTexture(name: string, colorKey: boolean, compressed = true): Promise<THREE.Texture | null> {
-  const baked = useBaked && compressed;
+  const baked = useBaked && compressed && !vanillaData; // baked textures are made from the modded data
   const key = `${name}|${colorKey ? 1 : 0}|${baked ? 1 : 0}`;
   let p = textureCache.get(key);
   if (!p) {

@@ -156,6 +156,7 @@ Souřadnice: Mafia je levotočivá (Y nahoru), takže kořen scény má `scale.z
 - [x] déšť z mise (scene2 chunk 0xaef0 + přístřešky 0xaef1, mise09-*), dá se zapnout i jinde; model `tvoda01` (jediný 4DS v58 ve hře), rozbitý `9dixie2.4DS` ve složce hry se nahradí originálem z A2
 - [x] lightmapy umístěných modelů (`objekt.rámec` ve scene2.bin); modely nahrazené modem dostanou průměrné světlo originálu; jas lightmap jako ve hře (textura × lightmapa × 2 v gamma prostoru)
 - [x] texture packy: přesná průhledná barva z 8bitových originálů (`colorkeys.json`), bez tmavých lemů na okrajích BC1 textur
+- [x] porovnání se hrou: screenshot přes pohled (prolnutí / rozdíl / rozdělení, Ctrl+V), přepínač **originální data hry (bez modů)** – modely, textury a mise přímo z DTA (`orig/…` v dev serveru)
 
 ## Git
 

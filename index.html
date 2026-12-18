@@ -8,6 +8,7 @@
   </head>
   <body>
     <div id="app"></div>
+    <img id="shot" alt="" hidden />
     <div id="walkHint" hidden>Chůze: WASD · Shift běh · mezerník skok · myš rozhlížení · F = zpět k létání</div>
     <div id="driveSpeed" hidden>0 km/h</div>
     <div id="actorSub"></div>
@@ -102,6 +103,23 @@
         <label><input type="checkbox" id="cmpOnly" /> zobrazit jen rozdíly</label>
         <div id="cmpSummary"></div>
         <ul id="cmpList" class="list"></ul>
+      </fieldset>
+      <fieldset>
+        <legend>Porovnání se hrou</legend>
+        <div class="row">
+          <input id="shotFile" type="file" accept="image/*" title="Screenshot ze hry – nebo ho vlož přes Ctrl+V" />
+        </div>
+        <div class="row">
+          <select id="shotMode" title="Prolnutí: průhledný screenshot · Rozdíl: stejné pixely jsou černé · Rozdělení: vlevo hra, vpravo prohlížečka">
+            <option value="blend">prolnutí</option>
+            <option value="diff">rozdíl</option>
+            <option value="split">rozdělení</option>
+          </select>
+          <input id="shotAmount" type="range" min="0" max="1" step="0.01" value="0.5" title="Průhlednost / poloha dělicí čáry" />
+          <button id="shotClear" disabled>×</button>
+        </div>
+        <div class="help">Screenshot (Ctrl+V nebo soubor) se roztáhne na výšku pohledu. Pohled nastav odkazem s pozicí kamery.</div>
+        <label title="Načte originální modely, textury a mise z DTA archivů (bez modů a texture packu) – pro porovnání s neupravenou hrou. Pomalejší: textury se nepoužijí upečené."><input type="checkbox" id="vanilla" /> originální data hry (bez modů)</label>
       </fieldset>
       <fieldset>
         <legend>Hledání</legend>

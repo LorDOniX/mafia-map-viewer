@@ -26,8 +26,9 @@ import { parseCheckBin } from "./formats/navigation.ts";
 import { Ride, seatName, type RideSounds } from "./controls/ride.ts";
 import { Doors } from "./world/doors.ts";
 import { SignalLamps } from "./world/signals.ts";
-import { stats as assetStats, updateAnimatedTextures, setTextureSupport, loadModel, fetchGameFile } from "./world/assets.ts";
+import { stats as assetStats, updateAnimatedTextures, setTextureSupport, loadModel, fetchGameFile, vanillaData } from "./world/assets.ts";
 import { Inspector } from "./ui/inspector.ts";
+import { setupShotCompare } from "./ui/shotCompare.ts";
 import { LightPool } from "./world/lightpool.ts";
 import { Minimap } from "./ui/minimap.ts";
 import { DebugLayers, DEBUG_LAYERS } from "./world/debugLayers.ts";
@@ -84,6 +85,13 @@ useBakedInput.addEventListener("change", () => {
   localStorage.setItem("useBaked", useBakedInput.checked ? "1" : "0");
   location.reload();
 });
+const vanillaInput = $<HTMLInputElement>("vanilla");
+vanillaInput.checked = vanillaData;
+vanillaInput.addEventListener("change", () => {
+  localStorage.setItem("vanillaData", vanillaInput.checked ? "1" : "0");
+  location.reload();
+});
+setupShotCompare();
 let measureFirstFrame = false;
 const missionSelect = $<HTMLSelectElement>("mission");
 const farInput = $<HTMLInputElement>("far");
@@ -1251,7 +1259,7 @@ async function open(name: string, keepCamera = false, keepHour = false) {
     for (const el of document.querySelectorAll<HTMLInputElement>("[data-debug]")) if (el.checked) void debug.setVisible(el.dataset.debug as never, true);
     isolated = false;
     runSearch();
-    status.textContent = `${name} načteno za ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    status.textContent = `${name} načteno za ${((performance.now() - t0) / 1000).toFixed(1)} s${vanillaData ? " · originální data hry" : ""}`;
     location.hash = name;
     console.info("mission", m);
     if (assetStats.missingModels.size) console.warn("missing models", [...assetStats.missingModels]);

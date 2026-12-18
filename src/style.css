@@ -1,5 +1,8 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font: 13px/1.4 system-ui, sans-serif; color: #eee; }
 #app, #app canvas { width: 100%; height: 100%; display: block; }
+/* game screenshot over the view (ui/shotCompare.ts): same height as the view, centred */
+#shot { position: absolute; top: 0; left: 50%; height: 100%; width: auto; transform: translateX(-50%); pointer-events: none; }
+#shotFile { width: 100%; min-width: 0; }
 #panel { position: absolute; top: 12px; left: 12px; width: 270px; padding: 12px 14px; background: rgba(20, 20, 24, 0.82);
   border: 1px solid #333; border-radius: 8px; backdrop-filter: blur(4px); }
 #panel h1 { font-size: 15px; margin: 0 0 10px; letter-spacing: 0.04em; color: #e8c37a; }

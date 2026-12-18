@@ -41,6 +41,13 @@ function resolveCaseInsensitive(root: string, relPath: string): string | null {
   return cur;
 }
 function findGameFile(relPath: string): string | null {
+  // virtual "orig/<path>": the file from the DTA archives (unmodded game), else the normal one
+  const orig = /^orig\/(.+)$/i.exec(relPath);
+  if (orig) {
+    const p = resolveCaseInsensitive(EXTRACTED_DIR, orig[1]);
+    if (p && statSync(p).isFile()) return p;
+    relPath = orig[1];
+  }
   // virtual "tex/<colorKey 0|1>/<name>": baked texture when available (non-empty), else the original
   const tex = /^tex\/([01])\/(.+)$/i.exec(relPath);
   if (tex) {
